@@ -30,7 +30,7 @@ def os_release(cfg, releasever: str) -> str:
         f'PRETTY_NAME="{name} {releasever}"\n'
         'ANSI_COLOR="1;37"\n'
         f"LOGO={distro_id(cfg)}\n"
-        'HOME_URL="https://codeberg.org/tfemdev/zeta-linux"\n'
+        'HOME_URL="https://codeberg.org/tfemdev/zeta"\n'
     )
 
 
