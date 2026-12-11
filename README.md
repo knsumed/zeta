@@ -22,6 +22,7 @@ A Fedora-based distro with an archinstall-style installer that runs in the tty.
 | `branding/scythe-source.jpg` | Source picture of the logo |
 | `tools/make_logo.py` | Regenerates the ASCII logo (jp2a) and the boot PNGs from the source picture |
 | `tools/screenshots.py` | Regenerates `docs/screenshots/` |
+| `site/` | The website: static HTML and one stylesheet, no build step |
 
 ## Try the installer (dry run, touches nothing)
 

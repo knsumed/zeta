@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Build - Zeta</title>
+<meta name="description" content="How to try the Zeta installer and build the ISO from source.">
+<link rel="icon" href="img/logo-dark.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body class="page">
+
+<header>
+  <div class="wrap">
+    <a class="brand" href="index.html"><img src="img/logo-dark.png" width="360" height="383" alt="">Zeta</a>
+    <nav>
+      <a href="philosophy.html">Philosophy</a>
+      <a href="installer.html">Installer</a>
+      <a href="desktops.html">Desktops</a>
+      <a href="build.html" aria-current="page">Build</a>
+      <a href="https://codeberg.org/tfemdev/zeta">Source</a>
+    </nav>
+  </div>
+</header>
+
+<main>
+  <div class="wrap">
+    <p class="label mono">Build</p>
+    <h1>Build it yourself.</h1>
+    <p class="lead">There is no download yet. The source is short, and the ISO is built from it
+    with one script.</p>
+
+    <h2 class="mono">Try the installer</h2>
+    <div class="text"><p>On any Linux system, in dry-run mode. It prints the commands and changes nothing.</p></div>
+    <pre><code>git clone https://codeberg.org/tfemdev/zeta
+cd zeta/installer
+pip install textual
+python3 -m zeta_installer</code></pre>
+
+    <h2 class="mono">Build the ISO</h2>
+    <div class="text"><p>On Fedora, as root. The script refuses to finish if the ISO is over 1.5 GB.</p></div>
+    <pre><code>sudo setenforce 0
+sudo ./iso/build-iso.sh</code></pre>
+
+    <h2 class="mono">Status</h2>
+    <div class="text"><p>Zeta is early work. Expect rough edges.</p></div>
+    <a class="next" href="philosophy.html"><span class="mono">Next</span><span>Back to the philosophy &rarr;</span></a>
+  </div>
+</main>
+
+<footer>
+  <div class="wrap">
+    <span>Zeta is not affiliated with the Fedora Project.</span>
+    <a href="https://codeberg.org/tfemdev/zeta">codeberg.org/tfemdev/zeta</a>
+  </div>
+</footer>
+
+</body>
+</html>
