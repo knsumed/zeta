@@ -1,0 +1,95 @@
+# Zeta live ISO: console only. No desktop is on the ISO; the installer
+# downloads the chosen desktop with dnf. build-iso.sh embeds the installer package below.
+lang en_US.UTF-8
+keyboard us
+timezone UTC
+selinux --permissive
+firewall --disabled
+network --bootproto=dhcp --device=link --activate
+rootpw --lock
+shutdown
+
+url --mirrorlist=https://mirrors.fedoraproject.org/mirrorlist?repo=fedora-$releasever&arch=$basearch
+repo --name=updates --mirrorlist=https://mirrors.fedoraproject.org/mirrorlist?repo=updates-released-f$releasever&arch=$basearch
+
+bootloader --location=none
+zerombr
+clearpart --all --initlabel
+part / --size=5120 --fstype=ext4
+
+%packages --excludedocs --exclude-weakdeps --inst-langs=en
+@core
+# Fedora's name and logos may not ship in a renamed distro.
+generic-release
+generic-logos
+-fedora-release*
+-fedora-logos
+# live boot
+kernel
+kernel-modules
+dracut-live
+grub2-efi-x64
+grub2-efi-x64-cdboot
+grub2-pc
+grub2-pc-modules
+grub2-tools
+shim-x64
+# network, including Wi-Fi firmware (weak dependencies are off, so list them)
+NetworkManager-wifi
+NetworkManager-tui
+wpa_supplicant
+iwlwifi-mvm-firmware
+iwlwifi-dvm-firmware
+realtek-firmware
+atheros-firmware
+brcmfmac-firmware
+mt7xxx-firmware
+# what the installer runs
+python3-textual
+dnf5-plugins
+arch-install-scripts
+gdisk
+parted
+dosfstools
+e2fsprogs
+btrfs-progs
+efibootmgr
+kbd
+terminus-fonts-console
+%end
+
+%post
+set -e
+mkdir -p /etc/zeta
+rpm -E %fedora > /etc/zeta/releasever
+
+# the installer itself
+site=$(python3 -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')
+base64 -d <<'ZETA_INSTALLER' | tar -xz -C "$site"
+@INSTALLER@
+ZETA_INSTALLER
+printf '#!/bin/sh\nexec python3 -m zeta_installer "$@"\n' > /usr/bin/zeta-install
+chmod 755 /usr/bin/zeta-install
+
+# a console font with the box-drawing characters the frames use
+printf 'KEYMAP=us\nFONT=ter-v16n\n' > /etc/vconsole.conf
+
+# root logs in on tty1 without a password and lands in the installer
+passwd -d root
+mkdir -p /etc/systemd/system/getty@tty1.service.d
+cat > /etc/systemd/system/getty@tty1.service.d/autologin.conf <<'UNIT'
+[Service]
+ExecStart=
+ExecStart=-/sbin/agetty --autologin root --noclear %I $TERM
+UNIT
+cat >> /root/.bash_profile <<'PROFILE'
+if [ "$(tty)" = /dev/tty1 ] && [ -z "$ZETA_STARTED" ]; then
+    export ZETA_STARTED=1
+    zeta-install --real
+    echo "Type zeta-install --real to start the installer again."
+fi
+PROFILE
+
+systemctl enable NetworkManager
+systemctl set-default multi-user.target
+%end

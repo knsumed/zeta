@@ -1,0 +1,23 @@
+[project]
+name = "zeta-installer"
+version = "0.1.0"
+description = "archinstall-style TUI installer for Zeta (Fedora based)"
+requires-python = ">=3.11"
+dependencies = ["textual>=1.0"]
+
+[project.scripts]
+zeta-install = "zeta_installer.app:main"
+
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["zeta_installer"]
+
+[tool.setuptools.package-data]
+zeta_installer = ["art/*.txt", "assets/*.png"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]

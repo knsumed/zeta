@@ -1,0 +1,344 @@
+"""Turn the answers into an installation plan, and run it.
+
+The plan is plain data (a list of steps holding shell commands and files to
+write), so it can be shown in simulation mode and checked by the tests
+without touching a disk.
+"""
+import os
+import re
+import shutil
+import subprocess
+from dataclasses import dataclass, field
+from pathlib import Path
+from shlex import quote as q
+from typing import Callable, Optional
+
+from . import branding
+from .config import DESKTOPS, DISPLAY_MANAGERS, GRAPHICAL_BASE, KERNELS, X11_BASE, colors
+
+ROOT = "/mnt/zeta"
+ASSETS = Path(__file__).parent / "assets"
+RELEASEVER_FILE = "/etc/zeta/releasever"
+
+
+@dataclass
+class Cmd:
+    sh: str
+    stdin: Optional[str] = None   # never logged (used for passwords)
+    may_fail: bool = False
+
+
+@dataclass
+class Write:
+    path: str
+    content: str
+
+
+@dataclass
+class Copy:
+    src: str
+    dst: str
+
+
+@dataclass
+class Step:
+    title: str
+    actions: list = field(default_factory=list)
+
+
+def host_releasever(default: str = "45") -> str:
+    """Fedora release the live ISO was built from."""
+    try:
+        return Path(RELEASEVER_FILE).read_text().strip()
+    except OSError:
+        pass
+    try:
+        out = subprocess.run(["rpm", "-E", "%fedora"], capture_output=True, text=True).stdout.strip()
+        if out.isdigit():
+            return out
+    except OSError:
+        pass
+    return default
+
+
+def part(disk: str, n: int) -> str:
+    return f"{disk}{'p' if disk[-1:].isdigit() else ''}{n}"
+
+
+def layout(cfg) -> dict:
+    """Which partition plays which role. boot is None with systemd-boot."""
+    grub = cfg["bootloader"] == "grub"
+    if cfg["partitioning"] == "manual":
+        return {"efi": cfg["part_efi"], "boot": cfg["part_boot"] if grub else None, "root": cfg["part_root"]}
+    d = cfg["disk"]
+    if grub:
+        return {"efi": part(d, 1), "boot": part(d, 2), "root": part(d, 3)}
+    return {"efi": part(d, 1), "boot": None, "root": part(d, 2)}
+
+
+def display_manager(cfg) -> str:
+    dm = cfg["display_manager"]
+    return DESKTOPS[cfg["desktop"]][2] if dm == "auto" else dm
+
+
+def validate(cfg) -> list:
+    errs = []
+    if cfg["partitioning"] == "manual":
+        lay = layout(cfg)
+        for role, label in (("efi", "EFI"), ("root", "root"), ("boot", "/boot")):
+            if role == "boot" and cfg["bootloader"] != "grub":
+                continue
+            if not re.fullmatch(r"/dev/[\w/-]+", lay[role] or ""):
+                errs.append(f"No {label} partition chosen")
+        used = [v for v in lay.values() if v]
+        if len(set(used)) != len(used):
+            errs.append("The same partition is chosen twice")
+    elif not re.fullmatch(r"/dev/[\w/-]+", cfg["disk"]):
+        errs.append("No target disk chosen")
+    if not re.fullmatch(r"[a-z_][a-z0-9_-]{0,31}", cfg["username"]):
+        errs.append("Invalid user name (lowercase letters, digits, - and _)")
+    elif cfg["username"] == "root":
+        errs.append("The user cannot be called root")
+    if not cfg["password"]:
+        errs.append("No password set")
+    elif "\n" in cfg["password"] or ":" in cfg["username"]:
+        errs.append("Invalid password")
+    if not re.fullmatch(r"[A-Za-z0-9]([A-Za-z0-9-]{0,62})", cfg["hostname"]):
+        errs.append("Invalid hostname (letters, digits, hyphens)")
+    if not re.fullmatch(r"[\w .-]{1,40}", cfg["distro_name"]):
+        errs.append("Invalid distro name (letters, digits, spaces, 40 at most)")
+    for p in cfg["extra_packages"].split():
+        if not re.fullmatch(r"@?[A-Za-z0-9][A-Za-z0-9._+:-]*", p):
+            errs.append(f"Invalid extra package: {p}")
+    return errs
+
+
+def packages(cfg) -> list:
+    """Everything installed with dnf inside the new system (never from the ISO)."""
+    pkgs = list(KERNELS[cfg["kernel"]][1])
+    label, de_pkgs, _, _, x11 = DESKTOPS[cfg["desktop"]]
+    if de_pkgs:
+        pkgs += de_pkgs + GRAPHICAL_BASE + (X11_BASE if x11 else [])
+        pkgs += DISPLAY_MANAGERS[display_manager(cfg)][1]
+    pkgs.append(f"glibc-langpack-{cfg['language'][:2]}")
+    if cfg["filesystem"] == "btrfs":
+        pkgs.append("snapper")
+    if cfg["swap"] == "zram":
+        pkgs.append("zram-generator-defaults")
+    if cfg["repos"] in ("both", "flatpak"):
+        pkgs.append("flatpak")
+    if cfg["boot_theme"] != "off":
+        pkgs.append("plymouth-plugin-script")
+    pkgs += cfg["extra_packages"].split()
+    return list(dict.fromkeys(pkgs))
+
+
+def coprs(cfg) -> list:
+    return [c for c in (KERNELS[cfg["kernel"]][2], DESKTOPS[cfg["desktop"]][3]) if c]
+
+
+def plan(cfg, releasever: Optional[str] = None) -> list:
+    rel = releasever or host_releasever()
+    r = ROOT
+    lay = layout(cfg)
+    efi, boot, root = lay["efi"], lay["boot"], lay["root"]
+    btrfs = cfg["filesystem"] == "btrfs"
+    grub = cfg["bootloader"] == "grub"
+    name = cfg["distro_name"]
+    ch = f"arch-chroot {r}"
+    steps = [Step("Network check", [
+        Cmd("curl -sSf -m 20 -o /dev/null 'https://mirrors.fedoraproject.org/metalink?repo=fedora-" + rel + "&arch=x86_64'"),
+    ])]
+
+    # --- disk ---------------------------------------------------------------
+    disk_actions = []
+    if cfg["partitioning"] == "auto":
+        d = q(cfg["disk"])
+        if grub:
+            table = f"sgdisk -n1:0:+600M -t1:ef00 -c1:EFI -n2:0:+1G -t2:8300 -c2:boot -n3:0:0 -t3:8300 -c3:{branding.distro_id(cfg)} {d}"
+        else:
+            table = f"sgdisk -n1:0:+2G -t1:ef00 -c1:EFI -n2:0:0 -t2:8300 -c2:{branding.distro_id(cfg)} {d}"
+        disk_actions += [Cmd(f"wipefs -af {d}"), Cmd(f"sgdisk --zap-all {d}"), Cmd(table),
+                         Cmd(f"partprobe {d}; udevadm settle"), Cmd(f"mkfs.vfat -F32 {q(efi)}")]
+    else:
+        # Manual mode keeps an existing EFI partition (dual boot) and only formats it if it is not FAT.
+        disk_actions.append(Cmd(f"blkid -s TYPE -o value {q(efi)} | grep -qx vfat || mkfs.vfat -F32 {q(efi)}"))
+    if boot:
+        disk_actions.append(Cmd(f"mkfs.ext4 -F -L boot {q(boot)}"))
+    disk_actions.append(Cmd(f"mkfs.btrfs -f -L {branding.distro_id(cfg)} {q(root)}" if btrfs
+                            else f"mkfs.ext4 -F -L {branding.distro_id(cfg)} {q(root)}"))
+    steps.append(Step("Partitioning and formatting", disk_actions))
+
+    mount = [Cmd(f"mkdir -p {r}")]
+    if btrfs:
+        mount += [Cmd(f"mount {q(root)} {r}"), Cmd(f"btrfs subvolume create {r}/@"),
+                  Cmd(f"btrfs subvolume create {r}/@home"), Cmd(f"umount {r}"),
+                  Cmd(f"mount -o subvol=@,compress=zstd:1 {q(root)} {r}"), Cmd(f"mkdir -p {r}/home"),
+                  Cmd(f"mount -o subvol=@home,compress=zstd:1 {q(root)} {r}/home")]
+    else:
+        mount.append(Cmd(f"mount {q(root)} {r}"))
+    if boot:
+        mount += [Cmd(f"mkdir -p {r}/boot"), Cmd(f"mount {q(boot)} {r}/boot")]
+    mount += [Cmd(f"mkdir -p {r}/boot/efi"), Cmd(f"mount {q(efi)} {r}/boot/efi")]
+    steps.append(Step("Mounting", mount))
+
+    # --- base system --------------------------------------------------------
+    base = ["@core", "dnf5-plugins", "NetworkManager", "sudo", "fastfetch", "plymouth", "efibootmgr"]
+    base += ["grub2-efi-x64", "grub2-tools", "grub2-common", "shim-x64"] if grub else ["systemd-boot", "sdubby"]
+    if btrfs:
+        base.append("btrfs-progs")
+    dnf_root = f"dnf -y --installroot={r} --use-host-config --releasever={rel}"
+    steps.append(Step("Base system (dnf)", [
+        Cmd(f"{dnf_root} install {' '.join(base)}"),
+        # Fedora's name and logos may not ship in a renamed distro: use the generic ones.
+        Cmd(f"{dnf_root} swap fedora-release-common generic-release --allowerasing", may_fail=True),
+        Cmd(f"{dnf_root} swap fedora-logos generic-logos --allowerasing", may_fail=True),
+    ]))
+
+    # --- identity, before the kernel is installed so boot entries carry the right name ---
+    subvol = " rootflags=subvol=@" if btrfs else ""
+    brand = [
+        Write(f"{r}/etc/os-release", branding.os_release(cfg, rel)),
+        Write(f"{r}/etc/issue", branding.issue(cfg)),
+        Write(f"{r}{branding.LOGO_TXT}", branding.logo_txt(cfg)),
+        Write(f"{r}/etc/xdg/fastfetch/config.jsonc", branding.fastfetch(cfg)),
+        Write(f"{r}/etc/skel/.config/fastfetch/config.jsonc", branding.fastfetch(cfg)),
+        Write(f"{r}/etc/hostname", cfg["hostname"] + "\n"),
+        Write(f"{r}/etc/locale.conf", f"LANG={cfg['language']}\n"),
+        Write(f"{r}/etc/vconsole.conf", f"KEYMAP={cfg['keymap']}\n"),
+        Write(f"{r}/etc/X11/xorg.conf.d/00-keyboard.conf", branding.x11_keyboard(cfg)),
+        Write(f"{r}/etc/dracut.conf.d/zeta.conf", 'hostonly="no"\n'),
+        Cmd(f"ln -sf ../usr/share/zoneinfo/{q(cfg['timezone'])} {r}/etc/localtime"),
+        Cmd(f"systemd-machine-id-setup --root={r}"),
+        Cmd(f"genfstab -U {r} | grep -v zram > {r}/etc/fstab"),
+        Cmd(f"mkdir -p {r}/etc/kernel && echo \"root=UUID=$(blkid -s UUID -o value {q(root)}) ro{subvol} rhgb quiet\" > {r}/etc/kernel/cmdline"),
+    ]
+    if cfg["boot_theme"] != "off":
+        t = cfg["theme"]
+        brand += [
+            Write(f"{r}{branding.THEME_DIR}/zeta.plymouth", branding.plymouth_theme(cfg)),
+            Write(f"{r}{branding.THEME_DIR}/zeta.script", branding.plymouth_script(cfg)),
+            Copy(str(ASSETS / f"logo-{t}.png"), f"{r}{branding.THEME_DIR}/logo.png"),
+            Copy(str(ASSETS / f"pixel-{t}.png"), f"{r}{branding.THEME_DIR}/bar.png"),
+        ]
+    steps.append(Step(f"{name} identity", brand))
+
+    # --- extra repositories -------------------------------------------------
+    repo = []
+    if cfg["repos"] in ("both", "rpmfusion"):
+        url = "https://mirrors.rpmfusion.org/{0}/fedora/rpmfusion-{0}-release-" + rel + ".noarch.rpm"
+        repo.append(Cmd(f"{ch} dnf -y install {url.format('free')} {url.format('nonfree')}"))
+    for c in coprs(cfg):
+        # The chroot is given explicitly because os-release no longer says ID=fedora.
+        repo.append(Cmd(f"{ch} dnf -y copr enable {c} fedora-{rel}-x86_64"))
+    if repo:
+        steps.append(Step("Extra repositories", repo))
+
+    # --- bootloader part 1, kernel, desktop ---------------------------------
+    if grub:
+        pre = [Write(f"{r}/etc/default/grub", branding.default_grub(cfg))]
+    else:
+        pre = [Write(f"{r}/etc/kernel/install.conf", "layout=bls\n"),
+               Cmd(f"{ch} bootctl install --esp-path=/boot/efi")]
+    steps.append(Step("Boot preparation", pre))
+    steps.append(Step("Kernel, desktop and packages (dnf)", [Cmd(f"{ch} dnf -y install {' '.join(packages(cfg))}")]))
+
+    # --- bootloader part 2 --------------------------------------------------
+    post = []
+    if cfg["boot_theme"] != "off":
+        post.append(Cmd(f"{ch} plymouth-set-default-theme zeta"))
+    if grub:
+        if cfg["boot_theme"] != "off":
+            t = cfg["theme"]
+            g = f"{r}{branding.GRUB_THEME_DIR}"
+            post += [Write(f"{g}/theme.txt", branding.grub_theme(cfg)),
+                     Copy(str(ASSETS / f"logo-{t}.png"), f"{g}/logo.png"),
+                     Copy(str(ASSETS / f"pixel-{t}.png"), f"{g}/select_c.png"),
+                     Cmd(f"mkdir -p {r}/boot/grub2/fonts && cp {r}/usr/share/grub/unicode.pf2 {r}/boot/grub2/fonts/", may_fail=True)]
+        post += [
+            Cmd(f"printf 'search --no-floppy --fs-uuid --set=dev %s\\nset prefix=($dev)/grub2\\nexport $prefix\\nconfigfile $prefix/grub.cfg\\n' "
+                f"\"$(blkid -s UUID -o value {q(boot)})\" > {r}/boot/efi/EFI/fedora/grub.cfg"),
+            Cmd(f"{ch} grub2-mkconfig -o /boot/grub2/grub.cfg"),
+            # shim also registers itself on first boot, so a failure here is not fatal.
+            Cmd(f"efibootmgr -c -d /dev/$(lsblk -no PKNAME {q(efi)}) -p $(cat /sys/class/block/$(basename {q(efi)})/partition) "
+                f"-L {q(name)} -l '\\EFI\\fedora\\shimx64.efi'", may_fail=True),
+        ]
+    post.append(Cmd(f"{ch} dracut --regenerate-all --force"))
+    steps.append(Step("Bootloader", post))
+
+    # --- accounts -----------------------------------------------------------
+    user, mode = cfg["username"], cfg["root_mode"]
+    groups = "" if mode == "root" else "-G wheel "
+    acc = [Cmd(f"{ch} useradd -m {groups}{q(user)}"),
+           Cmd(f"{ch} chpasswd", stdin=f"{user}:{cfg['password']}\n")]
+    acc.append(Cmd(f"{ch} passwd -l root") if mode == "sudo"
+               else Cmd(f"{ch} chpasswd", stdin=f"root:{cfg['password']}\n"))
+    steps.append(Step("Accounts", acc))
+
+    # --- finishing touches --------------------------------------------------
+    fin = []
+    if cfg["swap"] == "file":
+        fin.append(Cmd(f"btrfs filesystem mkswapfile --size 4g {r}/swapfile" if btrfs else
+                       f"fallocate -l 4G {r}/swapfile && chmod 600 {r}/swapfile && mkswap {r}/swapfile"))
+        fin.append(Cmd(f"echo '/swapfile none swap defaults 0 0' >> {r}/etc/fstab"))
+    if cfg["swap"] != "zram":
+        fin.append(Cmd(f"{ch} dnf -y remove zram-generator-defaults", may_fail=True))
+    if btrfs:
+        fin += [Cmd(f"{ch} snapper --no-dbus -c root create-config /", may_fail=True),
+                Cmd(f"systemctl --root={r} enable snapper-timeline.timer snapper-cleanup.timer", may_fail=True)]
+    if cfg["repos"] in ("both", "flatpak"):
+        fin.append(Cmd(f"{ch} flatpak remote-add --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo", may_fail=True))
+    fin.append(Cmd(f"systemctl --root={r} enable NetworkManager"))
+    dm = display_manager(cfg)
+    if cfg["desktop"] != "none" and dm != "none":
+        fin += [Cmd(f"systemctl --root={r} enable {dm}"), Cmd(f"systemctl --root={r} set-default graphical.target")]
+    # Files were written from outside the running system: let SELinux relabel on first boot.
+    fin += [Cmd(f"touch {r}/.autorelabel"), Cmd("sync"), Cmd(f"umount -R {r}")]
+    steps.append(Step("Finishing", fin))
+    return steps
+
+
+def _run_cmd(c: Cmd, log) -> int:
+    p = subprocess.Popen(["bash", "-o", "pipefail", "-c", c.sh], stdin=subprocess.PIPE if c.stdin else subprocess.DEVNULL,
+                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
+    if c.stdin:
+        p.stdin.write(c.stdin)
+        p.stdin.close()
+    for line in p.stdout:
+        log("    " + line.rstrip())
+    return p.wait()
+
+
+def run(cfg, log: Callable[[str], None], progress: Callable[[int, int], None], dry_run: bool = True):
+    """Execute the plan. In dry-run mode nothing is touched, the plan is only printed."""
+    steps = plan(cfg)
+    total = sum(len(s.actions) for s in steps)
+    done = 0
+    for i, s in enumerate(steps, 1):
+        log(f"[{i}/{len(steps)}] {s.title}")
+        for a in s.actions:
+            if isinstance(a, Write):
+                log(f"  write {a.path}")
+                if not dry_run:
+                    p = Path(a.path)
+                    p.parent.mkdir(parents=True, exist_ok=True)
+                    if p.is_symlink():      # /etc/os-release is a symlink into /usr/lib
+                        p.unlink()
+                    p.write_text(a.content)
+            elif isinstance(a, Copy):
+                log(f"  copy {os.path.basename(a.src)} -> {a.dst}")
+                if not dry_run:
+                    Path(a.dst).parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copyfile(a.src, a.dst)
+            else:
+                log(f"  $ {a.sh}")
+                if not dry_run:
+                    code = _run_cmd(a, log)
+                    if code and a.may_fail:
+                        log(f"    (ignored: exit code {code})")
+                    elif code:
+                        raise RuntimeError(f"step \"{s.title}\": the command failed (exit code {code})")
+            done += 1
+            progress(done, total)
+    log("")
+    log("Dry run finished: nothing was changed." if dry_run else "Installation finished. Remove the USB stick, then reboot.")
