@@ -19,6 +19,7 @@ from .config import DESKTOPS, DISPLAY_MANAGERS, GRAPHICAL_BASE, KERNELS, X11_BAS
 ROOT = "/mnt/zeta"
 ASSETS = Path(__file__).parent / "assets"
 RELEASEVER_FILE = "/etc/zeta/releasever"
+CA_ANCHORS = "/etc/pki/ca-trust/source/anchors"
 
 
 @dataclass
@@ -128,7 +129,8 @@ def packages(cfg) -> list:
     if cfg["repos"] in ("both", "flatpak"):
         pkgs.append("flatpak")
     if cfg["boot_theme"] != "off":
-        pkgs.append("plymouth-plugin-script")
+        # Without the label plugin, plymouthd crashes as soon as it runs a script theme.
+        pkgs += ["plymouth-plugin-script", "plymouth-plugin-label"]
     pkgs += cfg["extra_packages"].split()
     return list(dict.fromkeys(pkgs))
 
@@ -193,6 +195,9 @@ def plan(cfg, releasever: Optional[str] = None) -> list:
         # Fedora's name and logos may not ship in a renamed distro: use the generic ones.
         Cmd(f"{dnf_root} swap fedora-release-common generic-release --allowerasing", may_fail=True),
         Cmd(f"{dnf_root} swap fedora-logos generic-logos --allowerasing", may_fail=True),
+        # Behind a TLS-inspecting proxy the live system was given an extra CA: the new system
+        # needs it too, or dnf fails as soon as it runs inside it.
+        Cmd(f"a={CA_ANCHORS}; if ls $a/* >/dev/null 2>&1; then cp $a/* {r}$a/ && {ch} update-ca-trust; fi"),
     ]))
 
     # --- identity, before the kernel is installed so boot entries carry the right name ---
@@ -252,7 +257,7 @@ def plan(cfg, releasever: Optional[str] = None) -> list:
             t = cfg["theme"]
             g = f"{r}{branding.GRUB_THEME_DIR}"
             post += [Write(f"{g}/theme.txt", branding.grub_theme(cfg)),
-                     Copy(str(ASSETS / f"logo-{t}.png"), f"{g}/logo.png"),
+                     Copy(str(ASSETS / f"logo-small-{t}.png"), f"{g}/logo.png"),
                      Copy(str(ASSETS / f"pixel-{t}.png"), f"{g}/select_c.png"),
                      Cmd(f"mkdir -p {r}/boot/grub2/fonts && cp {r}/usr/share/grub/unicode.pf2 {r}/boot/grub2/fonts/", may_fail=True)]
         post += [

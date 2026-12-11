@@ -8,6 +8,7 @@ THEME_DIR = "/usr/share/plymouth/themes/zeta"
 GRUB_THEME_DIR = "/boot/grub2/themes/zeta"
 LOGO_TXT = "/usr/share/zeta/logo.txt"
 LOGO_PX = (360, 383)   # size of assets/logo-*.png, see tools/make_logo.py
+GRUB_LOGO_PX = (120, 127)   # size of assets/logo-small-*.png
 
 
 def distro_id(cfg) -> str:
@@ -45,7 +46,9 @@ def logo_txt(cfg) -> str:
 def fastfetch(cfg) -> str:
     conf = {
         "logo": {"type": "file", "source": LOGO_TXT, "color": {"1": "white"}},
-        "display": {"color": {"keys": "white", "title": "white"}},
+        # percent.type 1 is the plain number; its colours are reset so that nothing turns green or red
+        "display": {"color": {"keys": "white", "title": "white"},
+                    "percent": {"type": 1, "color": {"green": "default", "yellow": "default", "red": "default"}}},
         "modules": ["title", "separator", "os", "kernel", "uptime", "packages", "shell",
                     "de", "wm", "terminal", "cpu", "gpu", "memory", "disk"],
     }
@@ -73,31 +76,28 @@ def plymouth_theme(cfg) -> str:
 
 
 def plymouth_script(cfg) -> str:
-    """Centred scythe with the name under it, over a thin progress line."""
+    """Centred scythe over a thin progress line. No text: drawing text needs Plymouth's label
+    plugin, and plymouthd crashes at boot when a script asks for text without it."""
     fg, bg = colors(cfg)
     lines = [
         f"Window.SetBackgroundTopColor({_rgb(bg)});",
         f"Window.SetBackgroundBottomColor({_rgb(bg)});",
         "cx = Window.GetX() + Window.GetWidth() / 2;",
         "cy = Window.GetY() + Window.GetHeight() / 2;",
-        f'name.image = Image.Text("{logo.spaced(cfg["distro_name"])}", {_rgb(fg)});',
-        "name.sprite = Sprite(name.image);",
+        "bar.y = cy;",
     ]
     if graphic(cfg):
         lines += [
             'mark.image = Image("logo.png");',
             "mark.sprite = Sprite(mark.image);",
-            "mark.sprite.SetPosition(cx - mark.image.GetWidth() / 2, cy - mark.image.GetHeight() / 2 - 40, 1);",
-            "name.y = cy + mark.image.GetHeight() / 2 - 10;",
+            "mark.sprite.SetPosition(cx - mark.image.GetWidth() / 2, cy - mark.image.GetHeight() / 2 - 30, 1);",
+            "bar.y = cy + mark.image.GetHeight() / 2 + 10;",
         ]
-    else:
-        lines.append("name.y = cy - name.image.GetHeight() / 2;")
     lines += [
-        "name.sprite.SetPosition(cx - name.image.GetWidth() / 2, name.y, 1);",
         'bar.image = Image("bar.png");',
         "bar.width = Math.Int(Window.GetWidth() / 6);",
         "bar.sprite = Sprite();",
-        "bar.sprite.SetPosition(cx - bar.width / 2, name.y + name.image.GetHeight() + 24, 1);",
+        "bar.sprite.SetPosition(cx - bar.width / 2, bar.y, 1);",
         "fun progress_callback(duration, progress) {",
         "    w = Math.Int(bar.width * progress);",
         "    if (w < 1) w = 1;",
@@ -109,23 +109,25 @@ def plymouth_script(cfg) -> str:
 
 
 def grub_theme(cfg) -> str:
+    """Logo, name, menu and countdown in one centred column. GRUB draws an image at its own
+    size whatever the theme asks for, hence the small logo; offsets from it are in pixels."""
     fg, bg = colors(cfg)
     font = '"Unifont Regular 16"'
     parts = [f'title-text: ""\ndesktop-color: "{bg}"\nterminal-font: {font}\n']
-    top = 14
+    y = 0
     if graphic(cfg):
-        w = 180
-        h = LOGO_PX[1] * w // LOGO_PX[0]
-        parts.append(f'+ image {{\n  file = "logo.png"\n  left = 50%-{w // 2}\n  top = 6%\n  width = {w}\n  height = {h}\n}}\n')
-        top = 38
+        w, h = GRUB_LOGO_PX
+        parts.append(f'+ image {{\n  file = "logo.png"\n  left = 50%-{w // 2}\n  top = 16%\n  width = {w}\n  height = {h}\n}}\n')
+        y = h + 28
     parts.append(f'+ label {{\n  text = "{logo.spaced(cfg["distro_name"])}"\n  left = 0\n  width = 100%\n'
-                 f'  top = {top}%\n  align = "center"\n  font = {font}\n  color = "{fg}"\n}}\n')
-    parts.append(f'+ boot_menu {{\n  left = 25%\n  top = {top + 10}%\n  width = 50%\n  height = {80 - top}%\n'
+                 f'  top = 16%+{y}\n  align = "center"\n  font = {font}\n  color = "{fg}"\n}}\n')
+    parts.append(f'+ boot_menu {{\n  left = 50%-260\n  top = 16%+{y + 56}\n  width = 520\n  height = 40%\n'
                  f'  item_font = {font}\n  item_color = "{fg}"\n  selected_item_color = "{bg}"\n'
                  '  selected_item_pixmap_style = "select_*.png"\n'
-                 '  item_height = 28\n  item_padding = 8\n  item_spacing = 4\n  scrollbar = false\n}\n')
-    parts.append(f'+ progress_bar {{\n  id = "__timeout__"\n  left = 25%\n  top = 94%\n  width = 50%\n  height = 4\n'
-                 f'  show_text = false\n  fg_color = "{fg}"\n  bg_color = "{bg}"\n  border_color = "{fg}"\n}}\n')
+                 '  icon_width = 0\n  icon_height = 0\n  item_icon_space = 12\n'
+                 '  item_height = 28\n  item_padding = 12\n  item_spacing = 4\n  scrollbar = false\n}\n')
+    parts.append('+ label {\n  id = "__timeout__"\n  text = "Starting in %d s"\n  left = 0\n  width = 100%\n'
+                 f'  top = 100%-56\n  align = "center"\n  font = {font}\n  color = "{fg}"\n}}\n')
     return "\n".join(parts)
 
 

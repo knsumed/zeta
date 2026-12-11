@@ -2,7 +2,7 @@
 
 A Fedora-based distro with an archinstall-style installer that runs in the tty.
 
-- **Small ISO**: console only, no desktop on it (target well under the 1.5 GB limit).
+- **Small ISO**: console only, no desktop on it. 664 MB at the last build, for a limit of 1.5 GB.
 - **Desktops come from dnf**: GNOME, KDE Plasma, XFCE, LXQt, Cinnamon, MATE, Budgie, COSMIC,
   Sway, Hyprland, niri, river, labwc, i3, bspwm, awesome, Qtile, Openbox. The one you pick is
   downloaded during the install.
@@ -57,13 +57,21 @@ The script embeds the installer in the kickstart, runs `livemedia-creator`, writ
 
 ## Status
 
-Checked: the test suite, the TUI in dry-run mode, that the individual packages named in
-`config.py` and `iso/zeta.ks.in` exist in Fedora rawhide, and that the COPR projects build for Fedora 45.
-The desktop group names (`@kde-desktop` and so on) were not checked.
+Checked on Fedora 45:
 
-Not yet run: the ISO build, and a real install on a machine or VM. Expect to fix things on the
-first real run, in particular the systemd-boot path (marked experimental), the desktop group
-names, and the console font on the live ISO. If the frames show as garbage on the tty, start the
-installer with `ZETA_ASCII=1`.
+- the test suite;
+- the ISO build: 664 MB;
+- the ISO boots under UEFI in a QEMU virtual machine, straight into the installer;
+- a full install in that machine with the default answers (automatic partitioning, Btrfs,
+  GRUB, Fedora kernel, RPM Fusion and Flathub, no desktop). The installed system starts from
+  its disk: GRUB theme, boot splash, login, snapper configuration, SELinux enforcing, no failed unit;
+- every Fedora package and group named in `config.py` is known to dnf, the desktop groups included.
+
+Not tested yet: an install with a desktop, the COPR kernels and Hyprland, systemd-boot (marked
+experimental), manual partitioning, the swap file, Wi-Fi, and real hardware. During the test
+install the screen went black once until a key was pressed; the install itself kept running.
+
+The live console is kmscon on Fedora 44 and later. If the frames ever show as garbage, start
+the installer with `ZETA_ASCII=1`.
 
 Zeta is not affiliated with the Fedora Project.

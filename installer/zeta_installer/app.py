@@ -24,11 +24,13 @@ from .config import (DEFAULTS, DESKTOPS, DISPLAY_MANAGERS, KERNELS, KEYMAPS, LAN
 def lsblk(kind: str) -> list:
     """[(device, description)] for whole disks ("disk") or partitions ("part")."""
     try:
-        out = subprocess.run(["lsblk", "-rnpo", "NAME,TYPE,SIZE,FSTYPE,LABEL", "-e", "7,11,251,252,253"],
+        # Loop devices (7) and optical drives (11) are left out by number; zram has no fixed
+        # number (virtio disks can get the one it had), so it is left out by name.
+        out = subprocess.run(["lsblk", "-rnpo", "NAME,TYPE,SIZE,FSTYPE,LABEL", "-e", "7,11"],
                              capture_output=True, text=True).stdout
     except OSError:
         return []
-    rows = [line.split(" ") for line in out.splitlines() if line.strip()]
+    rows = [line.split(" ") for line in out.splitlines() if line.strip() and not line.startswith("/dev/zram")]
     return [(r[0], " ".join(x for x in [r[0]] + r[2:] if x)) for r in rows if len(r) > 1 and r[1] == kind]
 
 

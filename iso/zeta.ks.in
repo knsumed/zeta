@@ -27,6 +27,7 @@ generic-logos
 # live boot
 kernel
 kernel-modules
+-dracut-config-rescue
 dracut-live
 grub2-efi-x64
 grub2-efi-x64-cdboot
@@ -58,13 +59,14 @@ kbd
 terminus-fonts-console
 %end
 
-%post
+%post --erroronfail
 set -e
 mkdir -p /etc/zeta
 rpm -E %fedora > /etc/zeta/releasever
 
 # the installer itself
-site=$(python3 -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')
+# next to textual: outside an RPM build, sysconfig points at /usr/local, which does not exist here
+site=$(python3 -c 'import os, textual; print(os.path.dirname(os.path.dirname(textual.__file__)))')
 base64 -d <<'ZETA_INSTALLER' | tar -xz -C "$site"
 @INSTALLER@
 ZETA_INSTALLER
@@ -74,17 +76,24 @@ chmod 755 /usr/bin/zeta-install
 # a console font with the box-drawing characters the frames use
 printf 'KEYMAP=us\nFONT=ter-v16n\n' > /etc/vconsole.conf
 
-# root logs in on tty1 without a password and lands in the installer
+# root logs in on the first console without a password and lands in the installer.
+# Fedora 44 and later run kmscon there; getty is what systemd falls back to if kmscon fails.
 passwd -d root
-mkdir -p /etc/systemd/system/getty@tty1.service.d
+mkdir -p /etc/systemd/system/kmsconvt@tty1.service.d /etc/systemd/system/getty@tty1.service.d
+cat > /etc/systemd/system/kmsconvt@tty1.service.d/autologin.conf <<'UNIT'
+[Service]
+ExecStart=
+ExecStart=kmscon --vt=%I --no-switchvt --login -- /bin/login -p -f root
+UNIT
 cat > /etc/systemd/system/getty@tty1.service.d/autologin.conf <<'UNIT'
 [Service]
 ExecStart=
 ExecStart=-/sbin/agetty --autologin root --noclear %I $TERM
 UNIT
+# The installer starts once, on the first login; the flag is in /run, so it is gone after a reboot.
 cat >> /root/.bash_profile <<'PROFILE'
-if [ "$(tty)" = /dev/tty1 ] && [ -z "$ZETA_STARTED" ]; then
-    export ZETA_STARTED=1
+if [ ! -e /run/zeta-installer-started ]; then
+    touch /run/zeta-installer-started
     zeta-install --real
     echo "Type zeta-install --real to start the installer again."
 fi

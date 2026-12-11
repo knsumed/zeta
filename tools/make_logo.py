@@ -5,7 +5,8 @@ Usage: python3 tools/make_logo.py            (needs Pillow, numpy and jp2a)
 
 Writes, into installer/zeta_installer/:
   art/scythe-{small,medium,large}.txt   ASCII for the tty, made with jp2a
-  assets/logo-{dark,light}.png          boot splash and GRUB (white or black on transparent)
+  assets/logo-{dark,light}.png          boot splash (white or black on transparent)
+  assets/logo-small-{dark,light}.png    the same for GRUB, which draws images at their own size
   assets/pixel-{dark,light}.png         one solid colour, for bars and selections
 """
 import subprocess
@@ -24,6 +25,7 @@ from zeta_installer.config import THEMES  # noqa: E402
 CHARS = " .:-=+*#%@"                    # light to dense, plain ASCII only
 SIZES = {"small": 18, "medium": 26, "large": 38}
 PNG_WIDTH = 360
+SMALL_WIDTH = 120
 
 
 def cropped() -> Image.Image:
@@ -61,8 +63,10 @@ def main():
         logo = Image.new("RGBA", alpha.size, rgb + (0,))
         logo.putalpha(alpha)
         logo.save(PKG / "assets" / f"logo-{key}.png", optimize=True)
+        small = logo.resize((SMALL_WIDTH, SMALL_WIDTH * logo.height // logo.width), Image.LANCZOS)
+        small.save(PKG / "assets" / f"logo-small-{key}.png", optimize=True)
         Image.new("RGBA", (4, 4), rgb + (255,)).save(PKG / "assets" / f"pixel-{key}.png")
-    print("logo PNG size:", alpha.size)
+    print("logo PNG size:", alpha.size, "small:", small.size)
 
 
 if __name__ == "__main__":
