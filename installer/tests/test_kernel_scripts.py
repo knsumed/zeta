@@ -205,6 +205,19 @@ def test_release_stays_a_draft_until_the_repository_is_published():
     assert "--draft" in runs[create] and create < pages < final
 
 
+def test_modules_gate_follows_the_current_zfs_release_package():
+    gate = (KERNEL / "modules-gate.sh").read_text()
+    assert "zfs-release-2-8" not in gate                          # renamed upstream: 404 once replaced
+    assert "openzfs-docs" in gate and "Fedora" in gate             # the name the OpenZFS docs give now
+
+
+def test_boot_test_installs_the_kernel_without_its_scriptlets():
+    boot = (KERNEL / "boot-test.sh").read_text()
+    # kernel-install needs a running system; the test makes the initramfs itself
+    assert "install @core >" in boot.replace(" \\\n    ", " ")
+    assert "--setopt=tsflags=noscripts" in boot
+
+
 def test_boot_test_enforces_module_signatures():
     assert "module.sig_enforce=1" in (KERNEL / "boot-test.sh").read_text()
 

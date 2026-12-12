@@ -20,10 +20,12 @@ kver=$(rpm -qp --provides "$core" | sed -n 's/^kernel-uname-r = //p' | head -1)
 [ -n "$kver" ] || { echo "boot-test: no kernel-uname-r in $core" >&2; exit 2; }
 echo "boot-test: $kver"
 
-# the system: @core and the kernel, without running the kernel's own scriptlets' dracut
+# the system: @core, then the kernel without its scriptlets (kernel-install needs a running
+# system; the initramfs is made below)
 mkdir -p "$root"
-dnf -y -q --installroot="$root" --use-host-config --releasever="$rel" --setopt=install_weak_deps=False \
-    --nogpgcheck install @core $(ls "$rpms"/*.rpm | grep -v -e devel -e debug) >/dev/null
+dnf=(dnf -y -q --installroot="$root" --use-host-config --releasever="$rel" --setopt=install_weak_deps=False --nogpgcheck)
+"${dnf[@]}" install @core >/dev/null
+"${dnf[@]}" --setopt=tsflags=noscripts install $(ls "$rpms"/*.rpm | grep -v -e devel -e debug) >/dev/null
 depmod -b "$root" "$kver"
 
 # the marker, printed once multi-user.target is reached, then power off

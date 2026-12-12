@@ -15,7 +15,11 @@ mkdir -p "/lib/modules/$kver"
 ln -sfn "/usr/src/kernels/$kver" "/lib/modules/$kver/build"
 
 # ZFS
-dnf -y -q install "https://zfsonlinux.org/fedora/zfs-release-2-8.fc$rel.noarch.rpm" >/dev/null
+# the release package is renamed with each OpenZFS signing key; take the name the docs give now
+docs="https://raw.githubusercontent.com/openzfs/openzfs-docs/master/docs/Getting%20Started/Fedora/index.rst"
+zrel=$(curl -fsSL "$docs" | grep -o 'zfs-release-[0-9]*-[0-9]*' | head -1)
+[ -n "$zrel" ] || { echo "modules-gate: no zfs-release name in the OpenZFS docs" >&2; exit 1; }
+dnf -y -q install "https://zfsonlinux.org/fedora/$zrel.fc$rel.noarch.rpm" >/dev/null
 dnf -y -q install --setopt=tsflags=noscripts zfs-dkms >/dev/null
 zver=$(rpm -q --qf '%{VERSION}' zfs-dkms)
 zfs=fail
