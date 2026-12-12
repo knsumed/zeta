@@ -21,30 +21,31 @@ def graphic(cfg) -> bool:
 
 
 def os_release(cfg, releasever: str) -> str:
-    name = cfg["distro_name"]
+    """os-release. ID is fixed at install (cfg["os_id"] once recorded): renaming keeps it."""
+    name, os_id = cfg["distro_name"], cfg.get("os_id") or distro_id(cfg)
     return (
         f'NAME="{name}"\n'
         f'VERSION="{releasever}"\n'
-        f"ID={distro_id(cfg)}\n"
+        f"ID={os_id}\n"
         "ID_LIKE=fedora\n"
         f"VERSION_ID={releasever}\n"
         f'PRETTY_NAME="{name} {releasever}"\n'
         'ANSI_COLOR="1;37"\n'
-        f"LOGO={distro_id(cfg)}\n"
+        f"LOGO={os_id}\n"
         'HOME_URL="https://github.com/knsumed/zeta"\n'
     )
 
 
-COPR_RELEASEVER = "/usr/libexec/zeta/copr-releasever"
-# Fedora's generic-release ships /usr/share/dnf/plugins/copr.vendor.conf with an unexpanded
-# "releasever = %{releasever}", so "dnf copr enable" asks Copr for fedora-%{releasever} and fails.
-# The file in /etc wins; a dnf action runs this script again whenever generic-release changes.
-COPR_RELEASEVER_SH = """\
-#!/bin/sh
-# Give "dnf copr" the real Fedora release (generic-release ships an unexpanded %{releasever}).
-printf '[main]\\ndistribution = fedora\\nreleasever = %s\\n' "$(rpm -E %fedora)" > /etc/dnf/plugins/copr.vendor.conf
-"""
-COPR_ACTION = f"post_transaction:generic-release-common:in::{COPR_RELEASEVER}\n"
+def copr_vendor_conf(releasever: str) -> str:
+    """Fedora's generic-release ships /usr/share/dnf/plugins/copr.vendor.conf with an unexpanded
+    "releasever = %{releasever}", so "dnf copr enable" asks Copr for fedora-%{releasever} and
+    fails. This one, in /etc, is read after it and wins."""
+    return f"[main]\ndistribution = fedora\nreleasever = {releasever}\n"
+
+
+# generic-release-common also replaces /etc/os-release and /etc/issue with Generic ones each
+# time it is updated (a new Fedora, or a plain update): dnf then runs "zeta refresh".
+DNF_ACTION = "post_transaction:generic-release-common:in::/usr/bin/zeta refresh\n"
 
 
 ZSHRC = """\

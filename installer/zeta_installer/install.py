@@ -257,11 +257,9 @@ def plan(cfg, releasever: Optional[str] = None) -> list:
         Write(f"{r}/etc/issue", branding.issue(cfg)),
         Write(f"{r}{branding.LOGO_TXT}", branding.logo_txt(cfg)),
         Write(f"{r}/etc/xdg/fastfetch/config.jsonc", branding.fastfetch(cfg)),
-        # dnf copr enable: see branding.COPR_RELEASEVER_SH
-        Write(f"{r}{branding.COPR_RELEASEVER}", branding.COPR_RELEASEVER_SH),
-        Write(f"{r}/etc/dnf/libdnf5-plugins/actions.d/zeta.actions", branding.COPR_ACTION),
-        Cmd(f"chmod 755 {r}{branding.COPR_RELEASEVER}"),
-        Cmd(f"{ch} {branding.COPR_RELEASEVER}"),
+        # dnf copr enable, and the identity kept across generic-release updates: see branding
+        Write(f"{r}/etc/dnf/plugins/copr.vendor.conf", branding.copr_vendor_conf(rel)),
+        Write(f"{r}/etc/dnf/libdnf5-plugins/actions.d/zeta.actions", branding.DNF_ACTION),
         # zeta-logo and zeta-name: change the logo size or the name later, with the same code
         Write(f"{r}{rebrand.STATE}", rebrand.state_json(cfg)),
         *[Copy(str(PKG / f), f"{r}{rebrand.LIB}/zeta_installer/{f}") for f in rebrand.FILES],

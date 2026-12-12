@@ -32,7 +32,7 @@ def test_install_records_the_branding_and_ships_the_commands():
     writes = {a.path: a.content for s in plan for a in s.actions if isinstance(a, install.Write)}
     copies = {a.dst for s in plan for a in s.actions if isinstance(a, install.Copy)}
     state = json.loads(writes["/mnt/zeta" + rebrand.STATE])
-    assert state == {"distro_name": "Zeta", "logo": "scythe-medium", "theme": "dark", "boot_theme": "logo"}
+    assert state == {"distro_name": "Zeta", "logo": "scythe-medium", "theme": "dark", "boot_theme": "logo", "os_id": "zeta"}
     for cmd in ("zeta-logo", "zeta-name"):
         assert f"/mnt/zeta/usr/bin/{cmd}" in writes
     assert "/mnt/zeta/usr/lib/zeta/zeta_installer/rebrand.py" in copies
@@ -110,3 +110,30 @@ def test_install_ships_the_zeta_command():
     assert "zeta_main" in writes["/mnt/zeta/usr/bin/zeta"]
     assert any("chmod 755" in a.sh and "/mnt/zeta/usr/bin/zeta " in a.sh + " "
                for s in plan for a in s.actions if isinstance(a, install.Cmd))
+
+
+def test_zeta_refresh_repairs_the_identity_after_a_generic_release_update(system):
+    """dnf replaces /etc/os-release and /etc/issue with Generic ones whenever generic-release-common
+    is updated (an upgrade to the next Fedora, or a plain update); zeta refresh puts Zeta back."""
+    root, ran, run = system
+    rebrand.name_main(["Nova"], root=root, run=run)
+    (root / "usr/lib").mkdir(parents=True, exist_ok=True)
+    (root / "usr/lib/os-release").write_text('NAME=Generic\nID=generic\nVERSION_ID=46\nPRETTY_NAME="Generic 46 (Generic)"\n')
+    (root / "etc/os-release").unlink()
+    (root / "etc/os-release").symlink_to("../usr/lib/os-release")
+    (root / "etc/issue").write_text("\\S\nKernel \\r on an \\m (\\l)\n")
+    entries = root / "boot/loader/entries"
+    entries.mkdir(parents=True)
+    (entries / "abc-7.1.fc46.x86_64.conf").write_text("title Generic 46 (Generic) (7.1.fc46.x86_64)\nversion 7.1\n")
+    (entries / "abc-7.0.fc45.x86_64.conf").write_text("title Nova 45 (7.0.fc45.x86_64)\nversion 7.0\n")
+
+    assert rebrand.zeta_main(["refresh"], root=root, run=run, fedora=lambda: "46") == 0
+    osr = root / "etc/os-release"
+    assert not osr.is_symlink() and "Generic" not in osr.read_text()
+    lines = osr.read_text().splitlines()
+    assert 'NAME="Nova"' in lines and "VERSION_ID=46" in lines and 'PRETTY_NAME="Nova 46"' in lines
+    assert "Generic" in (root / "usr/lib/os-release").read_text()      # the package's own file is left alone
+    assert "N O V A" in read(root, "/etc/issue")
+    assert "releasever = 46" in read(root, "/etc/dnf/plugins/copr.vendor.conf")
+    assert (entries / "abc-7.1.fc46.x86_64.conf").read_text().startswith("title Nova 46 (7.1.fc46.x86_64)\n")
+    assert (entries / "abc-7.0.fc45.x86_64.conf").read_text().startswith("title Nova 45 (7.0.fc45.x86_64)\n")

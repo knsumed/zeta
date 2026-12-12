@@ -24,7 +24,9 @@ NAME_USAGE = ("usage: zeta-name NEW NAME\n\nRenames the system: os-release, the 
 
 
 def state_json(cfg) -> str:
-    return json.dumps({k: cfg[k] for k in KEYS}, indent=2) + "\n"
+    state = {k: cfg[k] for k in KEYS}
+    state["os_id"] = cfg.get("os_id") or branding.distro_id(cfg)
+    return json.dumps(state, indent=2) + "\n"
 
 
 def _load(root: Path) -> dict:
@@ -33,7 +35,35 @@ def _load(root: Path) -> dict:
         cfg.update(json.loads((root / STATE.lstrip("/")).read_text()))
     except (OSError, ValueError):
         pass
+    cfg.setdefault("os_id", branding.distro_id(cfg))
     return cfg
+
+
+def _rpm_fedora() -> str:
+    return subprocess.run(["rpm", "-E", "%fedora"], capture_output=True, text=True).stdout.strip()
+
+
+def refresh_main(args=None, root=Path("/"), run=None, fedora=_rpm_fedora) -> int:
+    """Put Zeta's identity back after dnf updated generic-release-common, which replaces
+    /etc/os-release and /etc/issue with Generic ones. dnf runs this (zeta.actions)."""
+    root = Path(root)
+    _as_root("zeta", ["refresh"], root)
+    cfg, rel = _load(root), fedora()
+    osr = root / "etc/os-release"
+    if osr.is_symlink():
+        osr.unlink()                       # the package's link to /usr/lib/os-release: keep its file intact
+    _write(root, "/etc/os-release", branding.os_release(cfg, rel))
+    _write_logo(root, cfg)
+    _write(root, "/etc/dnf/plugins/copr.vendor.conf", branding.copr_vendor_conf(rel))
+    # boot entries made during the same transaction were titled from the Generic os-release
+    entries = root / "boot/loader/entries"
+    for e in sorted(entries.glob("*.conf")) if entries.is_dir() else []:
+        lines = e.read_text().split("\n")
+        m = re.fullmatch(r"title .*Generic.*\((\S+)\)", lines[0])
+        if m:
+            lines[0] = f"title {cfg['distro_name']} {rel} ({m.group(1)})"
+            e.write_text("\n".join(lines))
+    return 0
 
 
 def _write(root: Path, path: str, content: str):
@@ -128,13 +158,15 @@ Zeta's own commands. Each one also exists on its own, as zeta-COMMAND.
   zeta logo [SIZE]   zeta-logo   Logo size for fastfetch and the console login:
                                  small, medium, large, none. No SIZE lists them.
   zeta name NAME     zeta-name   Rename the system (os-release, logo, GRUB, boot splash).
+  zeta refresh                   Put Zeta's name and logo back after a system update
+                                 (dnf runs it by itself).
   zeta --version                 Show the Zeta version.
   zeta --help                    Show this help.
 
 Changes to the system ask for your password (sudo)."""
 
 
-def zeta_main(args=None, root=Path("/"), run=None) -> int:
+def zeta_main(args=None, root=Path("/"), run=None, fedora=_rpm_fedora) -> int:
     from . import __version__
     args = sys.argv[1:] if args is None else args
     if not args or args[0] in ("-h", "--help", "help"):
@@ -143,6 +175,8 @@ def zeta_main(args=None, root=Path("/"), run=None) -> int:
     if args[0] in ("-V", "--version", "version"):
         print(f"Zeta {__version__}")
         return 0
+    if args[0] == "refresh":
+        return refresh_main(args[1:], root=root, run=run, fedora=fedora)
     commands = {"logo": logo_main, "name": name_main}
     if args[0] not in commands:
         print(f"zeta: unknown command \"{args[0]}\". See zeta --help.", file=sys.stderr)

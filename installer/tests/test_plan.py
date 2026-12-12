@@ -160,19 +160,14 @@ def test_any_language_keyboard_and_timezone_fedora_ships():
     assert install.validate(cfg(timezone="Mars/Olympus")) != []
 
 
-def test_dnf_copr_works_on_the_installed_system():
-    # generic-release ships copr.vendor.conf with an unexpanded %{releasever}: dnf copr enable
-    # then asks Copr for "fedora-%{releasever}" and fails. Zeta overrides it in /etc, and a dnf
-    # action keeps the release right after every update of generic-release (system upgrades).
+def test_dnf_copr_works_and_updates_keep_the_identity():
+    # generic-release ships copr.vendor.conf with an unexpanded %{releasever} (dnf copr enable then
+    # asks Copr for "fedora-%{releasever}"), and replaces /etc/os-release and /etc/issue with Generic
+    # ones whenever it is updated. Zeta writes its own, and a dnf action runs "zeta refresh" after
+    # every transaction that touches generic-release-common.
     c = cfg(distro_name="Zeta btw")
-    plan = install.plan(c, "45")
-    writes = {a.path: a.content for s in plan for a in s.actions if isinstance(a, install.Write)}
-    cmds = commands(c)
-    script = writes["/mnt/zeta/usr/libexec/zeta/copr-releasever"]
-    assert "distribution = fedora" in script and "rpm -E %fedora" in script
-    assert "/etc/dnf/plugins/copr.vendor.conf" in script
+    writes = {a.path: a.content for s in install.plan(c, "45") for a in s.actions if isinstance(a, install.Write)}
+    assert writes["/mnt/zeta/etc/dnf/plugins/copr.vendor.conf"] == "[main]\ndistribution = fedora\nreleasever = 45\n"
     assert writes["/mnt/zeta/etc/dnf/libdnf5-plugins/actions.d/zeta.actions"] == \
-        "post_transaction:generic-release-common:in::/usr/libexec/zeta/copr-releasever\n"
-    assert any("libdnf5-plugin-actions" in x and "--installroot" in x for x in cmds)
-    i = next(n for n, x in enumerate(cmds) if "chmod 755 /mnt/zeta/usr/libexec/zeta/copr-releasever" in x)
-    assert cmds[i + 1] == "arch-chroot /mnt/zeta /usr/libexec/zeta/copr-releasever"
+        "post_transaction:generic-release-common:in::/usr/bin/zeta refresh\n"
+    assert any("libdnf5-plugin-actions" in x and "--installroot" in x for x in commands(c))
