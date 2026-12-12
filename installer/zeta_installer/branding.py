@@ -35,6 +35,18 @@ def os_release(cfg, releasever: str) -> str:
     )
 
 
+COPR_RELEASEVER = "/usr/libexec/zeta/copr-releasever"
+# Fedora's generic-release ships /usr/share/dnf/plugins/copr.vendor.conf with an unexpanded
+# "releasever = %{releasever}", so "dnf copr enable" asks Copr for fedora-%{releasever} and fails.
+# The file in /etc wins; a dnf action runs this script again whenever generic-release changes.
+COPR_RELEASEVER_SH = """\
+#!/bin/sh
+# Give "dnf copr" the real Fedora release (generic-release ships an unexpanded %{releasever}).
+printf '[main]\\ndistribution = fedora\\nreleasever = %s\\n' "$(rpm -E %fedora)" > /etc/dnf/plugins/copr.vendor.conf
+"""
+COPR_ACTION = f"post_transaction:generic-release-common:in::{COPR_RELEASEVER}\n"
+
+
 ZSHRC = """\
 # zsh, the default shell on Zeta. A short start: change anything.
 HISTFILE=~/.zsh_history

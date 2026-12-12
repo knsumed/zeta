@@ -234,7 +234,8 @@ def plan(cfg, releasever: Optional[str] = None) -> list:
     steps.append(Step("Mounting", mount))
 
     # --- base system --------------------------------------------------------
-    base = ["@core", "dnf5-plugins", "NetworkManager", "sudo", "zsh", "fastfetch", "plymouth", "efibootmgr", "python3"]
+    base = ["@core", "dnf5-plugins", "NetworkManager", "sudo", "zsh", "fastfetch", "plymouth", "efibootmgr", "python3",
+            "libdnf5-plugin-actions"]
     base += ["grub2-efi-x64", "grub2-tools", "grub2-common", "shim-x64"] if grub else ["systemd-boot", "sdubby"]
     if btrfs:
         base.append("btrfs-progs")
@@ -256,6 +257,11 @@ def plan(cfg, releasever: Optional[str] = None) -> list:
         Write(f"{r}/etc/issue", branding.issue(cfg)),
         Write(f"{r}{branding.LOGO_TXT}", branding.logo_txt(cfg)),
         Write(f"{r}/etc/xdg/fastfetch/config.jsonc", branding.fastfetch(cfg)),
+        # dnf copr enable: see branding.COPR_RELEASEVER_SH
+        Write(f"{r}{branding.COPR_RELEASEVER}", branding.COPR_RELEASEVER_SH),
+        Write(f"{r}/etc/dnf/libdnf5-plugins/actions.d/zeta.actions", branding.COPR_ACTION),
+        Cmd(f"chmod 755 {r}{branding.COPR_RELEASEVER}"),
+        Cmd(f"{ch} {branding.COPR_RELEASEVER}"),
         # zeta-logo and zeta-name: change the logo size or the name later, with the same code
         Write(f"{r}{rebrand.STATE}", rebrand.state_json(cfg)),
         *[Copy(str(PKG / f), f"{r}{rebrand.LIB}/zeta_installer/{f}") for f in rebrand.FILES],

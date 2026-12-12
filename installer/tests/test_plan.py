@@ -158,3 +158,21 @@ def test_any_language_keyboard_and_timezone_fedora_ships():
     assert "KEYMAP=fr-bepo" in writes["/mnt/zeta/etc/vconsole.conf"]
     assert any('"XkbVariant" "bepo"' in v for v in writes.values())
     assert install.validate(cfg(timezone="Mars/Olympus")) != []
+
+
+def test_dnf_copr_works_on_the_installed_system():
+    # generic-release ships copr.vendor.conf with an unexpanded %{releasever}: dnf copr enable
+    # then asks Copr for "fedora-%{releasever}" and fails. Zeta overrides it in /etc, and a dnf
+    # action keeps the release right after every update of generic-release (system upgrades).
+    c = cfg(distro_name="Zeta btw")
+    plan = install.plan(c, "45")
+    writes = {a.path: a.content for s in plan for a in s.actions if isinstance(a, install.Write)}
+    cmds = commands(c)
+    script = writes["/mnt/zeta/usr/libexec/zeta/copr-releasever"]
+    assert "distribution = fedora" in script and "rpm -E %fedora" in script
+    assert "/etc/dnf/plugins/copr.vendor.conf" in script
+    assert writes["/mnt/zeta/etc/dnf/libdnf5-plugins/actions.d/zeta.actions"] == \
+        "post_transaction:generic-release-common:in::/usr/libexec/zeta/copr-releasever\n"
+    assert any("libdnf5-plugin-actions" in x and "--installroot" in x for x in cmds)
+    i = next(n for n, x in enumerate(cmds) if "chmod 755 /mnt/zeta/usr/libexec/zeta/copr-releasever" in x)
+    assert cmds[i + 1] == "arch-chroot /mnt/zeta /usr/libexec/zeta/copr-releasever"
