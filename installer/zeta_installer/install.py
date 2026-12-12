@@ -19,6 +19,9 @@ from .config import DESKTOPS, DISPLAY_MANAGERS, GRAPHICAL_BASE, KERNELS, X11_BAS
 ROOT = "/mnt/zeta"
 ASSETS = Path(__file__).parent / "assets"
 RELEASEVER_FILE = "/etc/zeta/releasever"
+# Desktop groups pull fedora-release-<edition> and fedora-logos, which conflict with the generic-release
+# and generic-logos packages installed with the base system.
+KEEP_BRANDING = "--exclude='fedora-release*' --exclude='fedora-logos*'"
 CA_ANCHORS = "/etc/pki/ca-trust/source/anchors"
 
 
@@ -246,7 +249,7 @@ def plan(cfg, releasever: Optional[str] = None) -> list:
         pre = [Write(f"{r}/etc/kernel/install.conf", "layout=bls\n"),
                Cmd(f"{ch} bootctl install --esp-path=/boot/efi")]
     steps.append(Step("Boot preparation", pre))
-    steps.append(Step("Kernel, desktop and packages (dnf)", [Cmd(f"{ch} dnf -y install {' '.join(packages(cfg))}")]))
+    steps.append(Step("Kernel, desktop and packages (dnf)", [Cmd(f"{ch} dnf -y install {KEEP_BRANDING} {' '.join(packages(cfg))}")]))
 
     # --- bootloader part 2 --------------------------------------------------
     post = []

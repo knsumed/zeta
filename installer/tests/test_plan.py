@@ -37,6 +37,8 @@ def test_desktops_come_from_dnf_only(desktop):
     cmds = commands(c)
     line = next(x for x in cmds if "dnf -y install" in x and "arch-chroot" in x and "kernel" in x)
     assert all(p in line for p in DESKTOPS[desktop][1])
+    # desktop groups pull Fedora's own release and logo packages, which conflict with the generic ones
+    assert "--exclude='fedora-release*'" in line and "--exclude='fedora-logos*'" in line
     if DESKTOPS[desktop][3]:
         assert any(f"copr enable {DESKTOPS[desktop][3]} fedora-45-x86_64" in x for x in cmds)
     enabled = any("enable " + install.display_manager(c) in x for x in cmds)
