@@ -317,6 +317,9 @@ def plan(cfg, releasever: Optional[str] = None) -> list:
         # zeta and zeta-logo: look after the installed system with the installer's own code
         Write(f"{r}{rebrand.STATE}", rebrand.state_json(cfg)),
         *[Copy(str(PKG / f), f"{r}{rebrand.LIB}/zeta_installer/{f}") for f in rebrand.FILES],
+        # the Zeta kernel's public keys, for zeta kernel zeta (once they are published)
+        *[Copy(str(k), f"{r}{rebrand.LIB}/zeta_installer/keys/{k.name}")
+          for k in (kernel_repo.sb_cert(), kernel_repo.gpg_key()) if kernel_repo.published()],
         Write(f"{r}/usr/bin/zeta-logo", rebrand.launcher("logo_main")),
         Write(f"{r}/usr/bin/zeta", rebrand.launcher("zeta_main")),
         Cmd(f"chmod 755 {r}/usr/bin/zeta-logo {r}/usr/bin/zeta"),

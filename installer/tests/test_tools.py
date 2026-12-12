@@ -224,3 +224,106 @@ def test_zeta_dispatches_the_tools_and_documents_them(tmp_path, capsys):
     sh = FakeShell()
     assert rebrand.zeta_main(["update"], root=root, sh=sh) == 0
     assert sh.ran[0] == "dnf upgrade --refresh"
+
+
+# --- zeta kernel zeta -----------------------------------------------------------------
+
+ZKVER = "7.3.8-1.1.zeta.fc45.x86_64"
+V3 = "  x86-64-v3 (supported, searched)\n"
+
+
+@pytest.fixture
+def keys(tmp_path_factory, monkeypatch):
+    from zeta_installer import kernel_repo
+    d = tmp_path_factory.mktemp("keys")
+    (d / "zeta-secureboot.der").write_bytes(b"cert")
+    (d / "RPM-GPG-KEY-zeta").write_text("key\n")
+    monkeypatch.setattr(kernel_repo, "KEYS", d)
+    return d
+
+
+def zeta_sh(sb="SecureBoot disabled", enrolled=False, ldso=V3, **kw):
+    from zeta_installer import kernel_repo
+    test = f"{kernel_repo.SB_CERT_PATH} is {'already' if enrolled else 'not'} enrolled\n"
+    return FakeShell(out={"mokutil --sb-state": sb, "mokutil --test-key": test, f"{kernel_repo.LDSO} --help": ldso,
+                          "rpm -ql": f"/lib/modules/{ZKVER}/vmlinuz\n"}, **kw)
+
+
+def test_zeta_kernel_writes_its_repository_and_boots_it(tmp_path, keys):
+    from zeta_installer import kernel_repo
+    root = make_system(tmp_path)
+    (root / f"boot/vmlinuz-{ZKVER}").write_text("")
+    sh = zeta_sh()
+    assert tools.kernel_main(["zeta", "-y"], root=root, sh=sh) == 0
+    assert "baseurl=https://knsumed.github.io/zeta/" in (root / kernel_repo.REPO_FILE.lstrip("/")).read_text()
+    assert (root / kernel_repo.SB_CERT_PATH.lstrip("/")).read_bytes() == b"cert"
+    assert not any("copr" in c for c in sh.ran)
+    assert "dnf install -y kernel-zeta kernel-zeta-devel" in sh.ran
+    assert sh.ran[-1] == f"grubby --set-default /boot/vmlinuz-{ZKVER}"
+    assert state(root)["kernel"] == "zeta"
+
+
+def test_zeta_kernel_refuses_an_old_cpu(tmp_path, keys):
+    root = make_system(tmp_path)
+    sh = zeta_sh(ldso="  x86-64-v3\n  x86-64-v2 (supported, searched)\n")
+    assert tools.kernel_main(["zeta"], root=root, sh=sh) == 1
+    assert not any(c.startswith("dnf") for c in sh.ran)
+
+
+def test_zeta_kernel_is_not_offered_before_it_is_published(tmp_path, monkeypatch):
+    from zeta_installer import kernel_repo
+    monkeypatch.setattr(kernel_repo, "KEYS", tmp_path / "none")
+    root = make_system(tmp_path)
+    assert tools.kernel_main(["zeta"], root=root, sh=zeta_sh()) == 1
+
+
+def test_zeta_kernel_under_secure_boot_asks_for_the_key_first(tmp_path, keys, capsys):
+    from zeta_installer import kernel_repo
+    root = make_system(tmp_path)
+    (root / f"boot/vmlinuz-{ZKVER}").write_text("")
+    sh = zeta_sh(sb="SecureBoot enabled", enrolled=False)
+    assert tools.kernel_main(["zeta", "-y"], root=root, sh=sh) == 0
+    imports = [c for c in sh.ran if c.startswith("mokutil --import")]
+    assert imports == [f"mokutil --import {kernel_repo.SB_CERT_PATH} --hash-file /tmp/zeta-mok.hash"]
+    assert any(c.startswith("mokutil --generate-hash=") for c in sh.ran)
+    assert "dnf install -y kernel-zeta kernel-zeta-devel" in sh.ran
+    assert not any("grubby --set-default" in c for c in sh.ran)            # Fedora keeps booting
+    assert f"systemctl enable {kernel_repo.SERVICE}" in sh.ran
+    assert (root / f"etc/systemd/system/{kernel_repo.SERVICE}").exists()
+    assert "Enroll MOK" in capsys.readouterr().out
+
+
+def test_zeta_kernel_under_secure_boot_with_the_key_enrolled(tmp_path, keys):
+    root = make_system(tmp_path)
+    (root / f"boot/vmlinuz-{ZKVER}").write_text("")
+    sh = zeta_sh(sb="SecureBoot enabled", enrolled=True)
+    assert tools.kernel_main(["zeta", "-y"], root=root, sh=sh) == 0
+    assert not any(c.startswith("mokutil --import") for c in sh.ran)
+    assert sh.ran[-1] == f"grubby --set-default /boot/vmlinuz-{ZKVER}"
+
+
+def test_activate_switches_once_the_key_is_enrolled(tmp_path, keys):
+    from zeta_installer import kernel_repo
+    root = make_system(tmp_path)
+    (root / f"boot/vmlinuz-{ZKVER}").write_text("")
+    waiting = zeta_sh(sb="SecureBoot enabled", enrolled=False)
+    assert tools.kernel_main(["--activate"], root=root, sh=waiting) == 0
+    assert not any("grubby" in c for c in waiting.ran)
+    assert not (root / kernel_repo.DONE_FLAG.lstrip("/")).exists()
+    ready = zeta_sh(sb="SecureBoot enabled", enrolled=True)
+    assert tools.kernel_main(["--activate"], root=root, sh=ready) == 0
+    assert ready.ran[-1] == f"grubby --set-default /boot/vmlinuz-{ZKVER}"
+    assert (root / kernel_repo.DONE_FLAG.lstrip("/")).exists()
+    assert state(root)["kernel"] == "zeta"
+
+
+def test_activate_without_kernel_zeta_does_nothing(tmp_path, keys):
+    root = make_system(tmp_path)
+    sh = zeta_sh(codes={"rpm -q kernel-zeta-core": 1})
+    assert tools.kernel_main(["--activate"], root=root, sh=sh) == 0
+    assert not any("grubby" in c for c in sh.ran)
+
+
+def test_copr_kernels_still_refuse_secure_boot(tmp_path, keys):
+    root = make_system(tmp_path)
+    assert tools.kernel_main(["cachyos"], root=root, sh=zeta_sh(sb="SecureBoot enabled")) == 1

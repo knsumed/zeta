@@ -10,7 +10,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from . import branding, install, rebrand
+from . import branding, install, kernel_repo, rebrand
 from .config import DESKTOPS, DISPLAY_MANAGERS, GRAPHICAL_BASE, KERNELS, THEMES, X11_BASE
 
 DM_LINK = "etc/systemd/system/display-manager.service"
@@ -292,8 +292,11 @@ usage: zeta kernel [list]
        zeta kernel NAME [-y] [--force]
 
 Installs a kernel and boots it by default. The current kernel stays installed: pick it
-in the boot menu if the new one does not start. COPR kernels are not signed for Secure
-Boot; --force installs one anyway."""
+in the boot menu if the new one does not start.
+  zeta     the CachyOS kernel built and signed for Zeta (x86-64-v3 CPUs). Under Secure Boot,
+           its key is enrolled first: confirm it in MokManager at the next restart.
+COPR kernels (lts, cachyos, xanmod) are not signed for Secure Boot; --force installs one
+anyway."""
 
 
 def _family(pkg_name: str) -> str:
@@ -325,12 +328,14 @@ def kernel_main(args, root=Path("/"), sh=None) -> int:
     root, sh = Path(root), sh or Shell()
     words = [a for a in args if not a.startswith("-")]
     flags = [a for a in args if a.startswith("-")]
-    if any(f not in ("-y", "--yes", "--force", "-h", "--help") for f in flags):
+    if any(f not in ("-y", "--yes", "--force", "-h", "--help", "--activate") for f in flags):
         print(KERNEL_USAGE, file=sys.stderr)
         return 2
     if "-h" in flags or "--help" in flags:
         print(KERNEL_USAGE)
         return 0
+    if "--activate" in flags:
+        return activate(root, sh)
     if not words or words[0] == "list":
         cur = current_kernel(sh)
         print("Kernels (* boots by default):")
@@ -341,17 +346,25 @@ def kernel_main(args, root=Path("/"), sh=None) -> int:
     if name not in KERNELS or len(words) > 1:
         return _err("kernel", f"unknown kernel \"{' '.join(words)}\". zeta kernel list shows them.")
     rebrand._as_root("zeta", ["kernel", *args], root)
-    label, pkgs, copr = KERNELS[name]
+    label, pkgs, source = KERNELS[name]
+    yes = " -y" if {"-y", "--yes"} & set(flags) else ""
+    if source == "zeta":
+        return _zeta_kernel(root, sh, yes)
+    copr = source
     if copr and "--force" not in flags and "enabled" in sh.out("mokutil --sb-state")[1]:
         print(f"zeta kernel: Secure Boot is on and {label.split(' (')[0]} is not signed for it: it would not boot.\n"
               "Turn Secure Boot off in the firmware settings first, or add --force.", file=sys.stderr)
         return 1
     if copr and sh.run(f"dnf -y copr enable {copr}"):
         return _err("kernel", f"could not enable the COPR {copr}")
-    yes = " -y" if {"-y", "--yes"} & set(flags) else ""
     code = sh.run(f"dnf install{yes} {' '.join(pkgs)}")
     if code:
         return code
+    return _boot_by_default(root, sh, name)
+
+
+def _boot_by_default(root, sh, name) -> int:
+    label, pkgs, _source = KERNELS[name]
     kver = _new_kver(root, sh, pkgs)
     if not kver:
         return _err("kernel", f"{pkgs[0]} is installed but no kernel of it was found in /boot")
@@ -363,6 +376,61 @@ def kernel_main(args, root=Path("/"), sh=None) -> int:
     print(f"{label.split(' (')[0]} {kver} boots by default from the next restart. "
           "The previous kernel is still in the boot menu.")
     return 0
+
+
+def _secure_boot(sh) -> bool:
+    return kernel_repo.secure_boot_on(sh.out("mokutil --sb-state")[1])
+
+
+def _zeta_key_enrolled(sh) -> bool:
+    return "already enrolled" in sh.out(f"mokutil --test-key {kernel_repo.SB_CERT_PATH}")[1]
+
+
+def _zeta_kernel(root, sh, yes) -> int:
+    if not kernel_repo.published():
+        print("zeta kernel: the Zeta kernel is not published yet.", file=sys.stderr)
+        return 1
+    if not kernel_repo.x86_64_v3(sh.out(f"{kernel_repo.LDSO} --help")[1]):
+        print("zeta kernel: this CPU cannot run the Zeta kernel (it needs x86-64-v3: AVX2, 2013 or later).",
+              file=sys.stderr)
+        return 1
+    r = _r(root)
+    code = _apply(install.zeta_kernel_repo(r), sh)
+    waiting = _secure_boot(sh) and not _zeta_key_enrolled(sh)
+    if waiting:
+        pw = kernel_repo.mok_password()
+        code = code or sh.run(f"mokutil --generate-hash={pw} > /tmp/zeta-mok.hash") or \
+            sh.run(f"mokutil --import {kernel_repo.SB_CERT_PATH} --hash-file /tmp/zeta-mok.hash")
+    code = code or sh.run(f"dnf install{yes} {' '.join(KERNELS['zeta'][1])}")
+    if code:
+        return code
+    if not waiting:
+        return _boot_by_default(root, sh, "zeta")
+    # the Fedora kernel keeps booting until the key is enrolled; then the unit switches
+    rebrand._write(root, f"/etc/systemd/system/{kernel_repo.SERVICE}", kernel_repo.service())
+    flag = root / kernel_repo.DONE_FLAG.lstrip("/")
+    if flag.exists():
+        flag.unlink()
+    sh.run(f"systemctl enable {kernel_repo.SERVICE}")
+    print("The Zeta kernel is installed. Secure Boot needs its key first: restart, and on the blue\n"
+          f"MokManager screen choose Enroll MOK, Continue, Yes, then type this password: {pw}\n"
+          "The Zeta kernel boots by default from the restart after that.")
+    return 0
+
+
+def activate(root: Path, sh) -> int:
+    """Run at boot by zeta-kernel-default.service: make kernel-zeta the default once it can boot."""
+    flag = root / kernel_repo.DONE_FLAG.lstrip("/")
+    if flag.exists() or sh.out("rpm -q kernel-zeta-core")[0] != 0:
+        return 0
+    if _secure_boot(sh) and not _zeta_key_enrolled(sh):
+        print("zeta kernel: the Zeta key is not enrolled yet; the Fedora kernel stays the default.")
+        return 0
+    code = _boot_by_default(root, sh, "zeta")
+    if code == 0:
+        flag.parent.mkdir(parents=True, exist_ok=True)
+        flag.touch()
+    return code
 
 
 COMMANDS = {"update": update_main, "desktop": desktop_main, "theme": theme_main, "kernel": kernel_main}

@@ -119,7 +119,7 @@ Zeta's own commands. zeta COMMAND --help tells more about one.
   zeta desktop remove NAME     Remove it; without a desktop, boot to the console.
   zeta theme [dark|light]      White on black or black on white, everywhere.
   zeta kernel [list]           List the kernels, * for the one that boots.
-  zeta kernel NAME [--force]   Install fedora, lts, cachyos or xanmod and boot it.
+  zeta kernel NAME [--force]   Install zeta, fedora, lts, cachyos or xanmod and boot it.
   zeta logo [SIZE]             Logo size for fastfetch and the console login:
                                small, medium, large, none (also zeta-logo).
   zeta refresh                 Put Zeta's name and logo back after a system update
@@ -153,6 +153,7 @@ def zeta_main(args=None, root=Path("/"), run=None, fedora=_rpm_fedora, sh=None) 
 
 # the files the installer copies to /usr/lib/zeta/zeta_installer for these commands
 FILES = ["__init__.py", "branding.py", "config.py", "install.py", "lists.py", "logo.py", "rebrand.py", "tools.py",
+         "kernel_repo.py",
          "art/scythe-small.txt", "art/scythe-medium.txt", "art/scythe-large.txt",
          *[f"assets/{n}-{t}.png" for n in ("wallpaper", "login", "logo", "logo-small", "pixel") for t in ("dark", "light")]]
 LIB = "/usr/lib/zeta"

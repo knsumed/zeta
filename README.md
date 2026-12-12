@@ -63,7 +63,7 @@ The script embeds the installer in the kickstart, runs `livemedia-creator`, writ
 | `zeta desktop [list]` | the desktops, `*` for the installed ones |
 | `zeta desktop add NAME` / `remove NAME` | install or remove a desktop, with the Zeta wallpaper and login screen; without a desktop, boot to the console |
 | `zeta theme [dark\|light]` | white on black or black on white: wallpaper, login, lock screen, boot splash, GRUB, the open session |
-| `zeta kernel [list]` / `zeta kernel NAME [--force]` | install fedora, lts, cachyos or xanmod and boot it by default (COPR kernels refuse Secure Boot unless `--force`) |
+| `zeta kernel [list]` / `zeta kernel NAME [--force]` | install zeta (the signed CachyOS kernel, see `kernel/`), fedora, lts, cachyos or xanmod and boot it by default (COPR kernels refuse Secure Boot unless `--force`) |
 | `zeta logo [SIZE]` | logo size (also `zeta-logo`) |
 | `zeta refresh` | puts the name and logo back after a generic-release update (dnf runs it) |
 

@@ -117,3 +117,21 @@ def test_zeta_refresh_repairs_the_identity_after_a_generic_release_update(system
     assert "releasever = 46" in read(root, "/etc/dnf/plugins/copr.vendor.conf")
     assert (entries / "abc-7.1.fc46.x86_64.conf").read_text().startswith("title Nova 46 (7.1.fc46.x86_64)\n")
     assert (entries / "abc-7.0.fc45.x86_64.conf").read_text().startswith("title Nova 45 (7.0.fc45.x86_64)\n")
+
+
+def test_install_ships_the_kernel_repo_code_and_the_published_keys(tmp_path, monkeypatch):
+    from zeta_installer import kernel_repo
+    cfg = dict(DEFAULTS, disk="/dev/vda", username="ana", password="x")
+    lib = "/mnt/zeta/usr/lib/zeta/zeta_installer/"
+    monkeypatch.setattr(kernel_repo, "KEYS", tmp_path)
+    copies = {a.dst for s in install.plan(cfg, "45") for a in s.actions if isinstance(a, install.Copy)}
+    assert lib + "kernel_repo.py" in copies and not any("/keys/" in c for c in copies)
+    (tmp_path / "zeta-secureboot.der").write_bytes(b"c")
+    (tmp_path / "RPM-GPG-KEY-zeta").write_text("k")
+    copies = {a.dst: a.src for s in install.plan(cfg, "45") for a in s.actions if isinstance(a, install.Copy)}
+    assert copies[lib + "keys/zeta-secureboot.der"] == str(tmp_path / "zeta-secureboot.der")
+
+
+def test_help_names_the_zeta_kernel(capsys):
+    rebrand.zeta_main(["--help"])
+    assert "zeta, fedora, lts, cachyos or xanmod" in capsys.readouterr().out
