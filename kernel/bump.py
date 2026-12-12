@@ -4,10 +4,12 @@
   bump.py SPEC [--tags-from-git URL | --tag TAG] [--branch latest|X.Y] [--kernel-changed]
 
 Prints "changed VERSION-REL" after updating SPEC, or "unchanged". A newer CachyOS tag sets
-the version macros and resets the Zeta build to 1; the same tag with a change under kernel/
-(--kernel-changed) raises the Zeta build so dnf sees a newer package.
+the version macros and resets the Zeta build to 1; the same tag with a change to what goes into
+the kernel (--kernel-changed, or a hash of the inputs that differs from the _zeta_inputs macro)
+raises the Zeta build so dnf sees a newer package.
 """
 import argparse
+import hashlib
 import re
 import subprocess
 import sys
@@ -57,6 +59,22 @@ def bump(spec_text: str, tag, kernel_changed: bool) -> str:
     return spec_text
 
 
+VERSION_MACROS = re.compile(r"^%define (_basekver|_stablekver|_cachyos_release|_zeta_build|_zeta_inputs) .*\n?", re.M)
+
+
+def inputs_hash(kernel_dir) -> str:
+    """Hash of what goes into the kernel: the spec without its version macros, the config
+    options, the patches and the boot logo. Scripts and docs are left out."""
+    d = Path(kernel_dir)
+    h = hashlib.sha256()
+    h.update(VERSION_MACROS.sub("", (d / "kernel-zeta.spec").read_text()).encode())
+    files = [d / "zeta.config", *sorted((d / "patches").glob("*")), *sorted((d / "logo").glob("*"))]
+    for f in files:
+        if f.is_file():
+            h.update(f.relative_to(d).as_posix().encode() + b"\0" + f.read_bytes())
+    return h.hexdigest()[:16]
+
+
 def remote_tags(url: str) -> list:
     out = subprocess.run(["git", "ls-remote", "--tags", "--refs", url], check=True, capture_output=True, text=True).stdout
     return [line.rsplit("/", 1)[-1] for line in out.splitlines()]
@@ -74,7 +92,11 @@ def main(argv=None) -> int:
     spec = Path(a.spec)
     text = spec.read_text()
     tag = a.tag if a.tag else newest_tag(remote_tags(a.tags_from_git), a.branch) if a.tags_from_git else None
-    out = bump(text, tag, a.kernel_changed)
+    recorded = re.search(r"^%define _zeta_inputs (\S+)$", text, re.M)
+    inputs = inputs_hash(spec.parent) if recorded else None
+    out = bump(text, tag, a.kernel_changed or (recorded is not None and recorded.group(1) != inputs))
+    if recorded:
+        out = _set(out, "_zeta_inputs", inputs)
     if out == text:
         print("unchanged")
         return 0

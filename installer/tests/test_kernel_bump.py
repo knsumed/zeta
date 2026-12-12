@@ -60,3 +60,43 @@ def test_cli_reports_changed_or_unchanged(tmp_path, capsys):
     assert bump.main([str(spec), "--tag", "cachyos-7.3.9-1"]) == 0
     assert capsys.readouterr().out.strip() == "changed 7.3.9-1.1"
     assert "%define _stablekver 9\n" in spec.read_text()
+
+
+def kernel_dir(tmp_path, spec=SPEC):
+    d = tmp_path / "kernel"
+    (d / "patches").mkdir(parents=True)
+    (d / "logo").mkdir()
+    (d / "kernel-zeta.spec").write_text(spec)
+    (d / "zeta.config").write_text("-e LOGO\n")
+    (d / "patches/0001.patch").write_text("p\n")
+    (d / "logo/l.ppm").write_text("P3\n")
+    (d / "bump.py").write_text("# script\n")
+    return d
+
+
+def test_inputs_hash_follows_what_goes_into_the_kernel_only(tmp_path):
+    d = kernel_dir(tmp_path)
+    h = bump.inputs_hash(d)
+    (d / "bump.py").write_text("# changed script\n")
+    (d / "README.md").write_text("doc\n")
+    assert bump.inputs_hash(d) == h                     # scripts and docs do not rebuild the kernel
+    spec = d / "kernel-zeta.spec"
+    spec.write_text(bump.bump(SPEC, "cachyos-7.3.9-1", False))
+    assert bump.inputs_hash(d) == h                     # nor do the version macros
+    (d / "zeta.config").write_text("-e LOGO\n-e FOO\n")
+    assert bump.inputs_hash(d) != h
+    spec.write_text(SPEC + "%install\nnew line\n")
+    assert bump.inputs_hash(d) != h
+
+
+def test_cli_raises_the_build_when_the_inputs_changed_whatever_the_event(tmp_path, capsys):
+    d = kernel_dir(tmp_path, SPEC.replace("Name:", "%define _zeta_inputs none\nName:"))
+    spec = d / "kernel-zeta.spec"
+    assert bump.main([str(spec), "--tag", "cachyos-7.3.8-1"]) == 0
+    assert capsys.readouterr().out.strip() == "changed 7.3.8-1.3"          # recorded hash was stale
+    assert f"%define _zeta_inputs {bump.inputs_hash(d)}\n" in spec.read_text()
+    assert bump.main([str(spec), "--tag", "cachyos-7.3.8-1"]) == 0
+    assert capsys.readouterr().out.strip() == "unchanged"
+    assert bump.main([str(spec), "--tag", "cachyos-7.3.9-1"]) == 0
+    assert capsys.readouterr().out.strip() == "changed 7.3.9-1.1"
+    assert f"%define _zeta_inputs {bump.inputs_hash(d)}\n" in spec.read_text()

@@ -284,7 +284,10 @@ def test_zeta_kernel_under_secure_boot_asks_for_the_key_first(tmp_path, keys, ca
     sh = zeta_sh(sb="SecureBoot enabled", enrolled=False)
     assert tools.kernel_main(["zeta", "-y"], root=root, sh=sh) == 0
     imports = [c for c in sh.ran if c.startswith("mokutil --import")]
-    assert imports == [f"mokutil --import {kernel_repo.SB_CERT_PATH} --hash-file /tmp/zeta-mok.hash"]
+    # the akmods and DKMS keys go in the same request, or NVIDIA and ZFS fail after enrolment
+    assert imports == [f"mokutil --import {kernel_repo.SB_CERT_PATH} {kernel_repo.AKMODS_CERT} {kernel_repo.DKMS_CERT} "
+                       "--hash-file /tmp/zeta-mok.hash"]
+    assert "dnf install -y akmods dkms" in sh.ran and "kmodgenca -a" in sh.ran
     assert any(c.startswith("mokutil --generate-hash=") for c in sh.ran)
     assert "dnf install -y kernel-zeta kernel-zeta-devel" in sh.ran
     assert not any("grubby --set-default" in c for c in sh.ran)            # Fedora keeps booting
@@ -327,3 +330,21 @@ def test_activate_without_kernel_zeta_does_nothing(tmp_path, keys):
 def test_copr_kernels_still_refuse_secure_boot(tmp_path, keys):
     root = make_system(tmp_path)
     assert tools.kernel_main(["cachyos"], root=root, sh=zeta_sh(sb="SecureBoot enabled")) == 1
+
+
+def test_zeta_kernel_becomes_the_kernel_dnf_updates_keep_default(tmp_path, keys):
+    root = make_system(tmp_path)
+    (root / f"boot/vmlinuz-{ZKVER}").write_text("")
+    (root / "etc/sysconfig").mkdir(parents=True, exist_ok=True)
+    (root / "etc/sysconfig/kernel").write_text("UPDATEDEFAULT=yes\nDEFAULTKERNEL=kernel-core\n")
+    assert tools.kernel_main(["zeta", "-y"], root=root, sh=zeta_sh()) == 0
+    conf = (root / "etc/sysconfig/kernel").read_text()
+    assert "DEFAULTKERNEL=kernel-zeta-core\n" in conf and "UPDATEDEFAULT=yes" in conf
+    assert tools.kernel_main(["fedora", "-y"], root=root, sh=kernel_sh(kver="7.3.9-300.fc45.x86_64")) in (0, 2)
+
+
+def test_zeta_kernel_needs_grub(tmp_path, keys):
+    root = make_system(tmp_path, bootloader="systemd-boot")
+    sh = zeta_sh()
+    assert tools.kernel_main(["zeta"], root=root, sh=sh) == 1
+    assert not any(c.startswith("dnf") for c in sh.ran)

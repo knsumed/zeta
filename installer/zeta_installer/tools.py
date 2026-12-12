@@ -368,14 +368,29 @@ def _boot_by_default(root, sh, name) -> int:
     kver = _new_kver(root, sh, pkgs)
     if not kver:
         return _err("kernel", f"{pkgs[0]} is installed but no kernel of it was found in /boot")
+    core = f"{pkgs[0]}-core"
+    package = core if sh.out(f"rpm -q {core}")[0] == 0 else pkgs[0]
     if sh.run(f"grubby --set-default /boot/vmlinuz-{kver}"):
         return _err("kernel", "could not make it the default boot entry")
+    _default_kernel_package(root, package)
     cfg = rebrand._load(root)
     cfg["kernel"] = name
     _save(root, cfg)
     print(f"{label.split(' (')[0]} {kver} boots by default from the next restart. "
           "The previous kernel is still in the boot menu.")
     return 0
+
+
+SYSCONFIG_KERNEL = "/etc/sysconfig/kernel"
+
+
+def _default_kernel_package(root, package):
+    """Kernel updates of this package keep the default entry; others are added below it."""
+    path = root / SYSCONFIG_KERNEL.lstrip("/")
+    lines = path.read_text().splitlines() if path.exists() else ["UPDATEDEFAULT=yes"]
+    lines = [l for l in lines if not l.startswith("DEFAULTKERNEL=")] + [f"DEFAULTKERNEL={package}"]
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("\n".join(lines) + "\n")
 
 
 def _secure_boot(sh) -> bool:
@@ -394,13 +409,17 @@ def _zeta_kernel(root, sh, yes) -> int:
         print("zeta kernel: this CPU cannot run the Zeta kernel (it needs x86-64-v3: AVX2, 2013 or later).",
               file=sys.stderr)
         return 1
+    if not (root / "etc/default/grub").exists():
+        print("zeta kernel: the Zeta kernel needs the GRUB bootloader.", file=sys.stderr)
+        return 1
     r = _r(root)
     code = _apply(install.zeta_kernel_repo(r), sh)
     waiting = _secure_boot(sh) and not _zeta_key_enrolled(sh)
     if waiting:
+        # the akmods and DKMS keys go in the same request, so NVIDIA and ZFS load once it is confirmed
         pw = kernel_repo.mok_password()
-        code = code or sh.run(f"mokutil --generate-hash={pw} > /tmp/zeta-mok.hash") or \
-            sh.run(f"mokutil --import {kernel_repo.SB_CERT_PATH} --hash-file /tmp/zeta-mok.hash")
+        code = code or sh.run(f"dnf install{yes} akmods dkms") or \
+            _apply(install.mok_request({"mok_password": pw}, ""), sh)
     code = code or sh.run(f"dnf install{yes} {' '.join(KERNELS['zeta'][1])}")
     if code:
         return code

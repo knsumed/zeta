@@ -115,7 +115,9 @@ def test_check_config_names_what_is_missing(tmp_path):
                                "CONFIG_PREEMPT=y", "CONFIG_TCP_CONG_BBR3=y", "CONFIG_DEFAULT_BBR3=y",
                                'CONFIG_DEFAULT_TCP_CONG="bbr3"', "CONFIG_SECURITY_LOCKDOWN_LSM_EARLY=y",
                                "CONFIG_LOCK_DOWN_IN_EFI_SECURE_BOOT=y", "CONFIG_LRU_GEN=y", "CONFIG_LRU_GEN_ENABLED=y",
-                               "CONFIG_MODULE_SIG=y", "CONFIG_LOGO=y", "CONFIG_LOGO_LINUX_CLUT224=y"]) + "\n")
+                               "CONFIG_MODULE_SIG=y", "CONFIG_LOGO=y", "CONFIG_LOGO_LINUX_CLUT224=y", "CONFIG_SECONDARY_TRUSTED_KEYRING=y",
+                               "CONFIG_INTEGRITY_PLATFORM_KEYRING=y", "CONFIG_INTEGRITY_MACHINE_KEYRING=y",
+                               "CONFIG_LOAD_UEFI_KEYS=y"]) + "\n")
     assert sh("bash", str(KERNEL / "check-config.sh"), str(good)).returncode == 0
     bad = tmp_path / "bad"
     bad.write_text(good.read_text().replace("CONFIG_TCP_CONG_BBR3=y", "CONFIG_TCP_CONG_BBR3=m"))
@@ -185,6 +187,37 @@ def test_workflow_publish_needs_every_gate():
     needs = set(jobs["publish"]["needs"])
     assert {"build", "verify", "modules", "boot"} <= needs
     assert set(jobs["verify"]["needs"]) >= {"build"} and set(jobs["boot"]["needs"]) >= {"build"}
+
+
+def test_watch_lets_bump_decide_and_rebases_before_pushing():
+    run = next(st["run"] for st in workflow()["jobs"]["watch"]["steps"] if st.get("id") == "decide")
+    assert "--kernel-changed" not in run and "git diff" not in run        # bump.py hashes the inputs itself
+    assert "git pull --rebase origin main" in run
+    assert "isDraft" in run                                                # a draft release means: build again
+
+
+def test_release_stays_a_draft_until_the_repository_is_published():
+    steps = workflow()["jobs"]["publish"]["steps"]
+    runs = [st.get("run", "") for st in steps]
+    create = next(i for i, r in enumerate(runs) if "gh release create" in r)
+    pages = next(i for i, r in enumerate(runs) if "git push origin HEAD:gh-pages" in r)
+    final = next(i for i, r in enumerate(runs) if "--draft=false" in r)
+    assert "--draft" in runs[create] and create < pages < final
+
+
+def test_boot_test_enforces_module_signatures():
+    assert "module.sig_enforce=1" in (KERNEL / "boot-test.sh").read_text()
+
+
+def test_modules_gate_adds_the_zfs_module_before_building():
+    assert 'dkms add -m zfs -v "$zver"' in (KERNEL / "modules-gate.sh").read_text()
+
+
+def test_mok_keys_are_trusted_for_modules():
+    opts = (KERNEL / "zeta.config").read_text()
+    checks = (KERNEL / "check-config.sh").read_text()
+    for o in ("SECONDARY_TRUSTED_KEYRING", "INTEGRITY_PLATFORM_KEYRING", "INTEGRITY_MACHINE_KEYRING", "LOAD_UEFI_KEYS"):
+        assert f"-e {o}\n" in opts and f"CONFIG_{o}=y" in checks
 
 
 def test_workflow_watches_cachyos_and_kernel_changes():

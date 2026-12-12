@@ -103,6 +103,10 @@ def test_cpu_without_v3_falls_back_to_fedora(zeta_keys):
     assert "This CPU cannot run the Zeta kernel (needs x86-64-v3)" in errs
 
 
+def test_zeta_kernel_needs_grub(zeta_keys):
+    assert "The Zeta kernel needs the GRUB bootloader" in install.validate(cfg(kernel="zeta", bootloader="systemd-boot"))
+
+
 def test_zeta_kernel_needs_the_published_keys(tmp_path, monkeypatch):
     from zeta_installer import kernel_repo
     monkeypatch.setattr(kernel_repo, "KEYS", tmp_path)        # no keys: the kernel is not published yet

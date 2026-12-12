@@ -30,32 +30,33 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 2
+          ref: main
       - name: Follow CachyOS
         id: decide
         env:
           GH_TOKEN: ${{ github.token }}
-          EVENT: ${{ github.event_name }}
         run: |
-          changed=
-          if [ "$EVENT" = push ] && git diff --name-only HEAD~1 HEAD | grep -v '^kernel/kernel-zeta.spec$' | grep -q '^kernel/'; then
-            changed=--kernel-changed
-          fi
-          result=$(python3 kernel/bump.py kernel/kernel-zeta.spec --tags-from-git $changed)
+          # bump.py compares a hash of the kernel inputs with the one recorded in the spec, so a
+          # change is caught whatever the event and however many commits it spans
+          result=$(python3 kernel/bump.py kernel/kernel-zeta.spec --tags-from-git)
           echo "$result"
           if [ "${result%% *}" = changed ]; then
             git config user.name "github-actions[bot]"
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
             git commit -qam "kernel-zeta ${result#changed }"
-            git push origin HEAD:main
+            for try in 1 2 3; do
+              git pull --rebase origin main && git push origin HEAD:main && break
+              sleep $((try * 10))
+            done
           fi
           ver=$(sed -n 's/^%define _basekver //p' kernel/kernel-zeta.spec).$(sed -n 's/^%define _stablekver //p' kernel/kernel-zeta.spec)
           rel=$(sed -n 's/^%define _cachyos_release //p' kernel/kernel-zeta.spec).$(sed -n 's/^%define _zeta_build //p' kernel/kernel-zeta.spec)
           tag="kernel-$ver-$rel.zeta"
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "releases=$(python3 -c 'import json; print(json.dumps(open("kernel/releases").read().split()))')" >> "$GITHUB_OUTPUT"
-          # build when this version is not published yet (new, changed, or held back earlier)
-          if gh release view "$tag" >/dev/null 2>&1; then echo "build=false" >> "$GITHUB_OUTPUT"
+          # build unless this version is fully published; a draft is a publication that failed halfway
+          draft=$(gh release view "$tag" --json isDraft --jq .isDraft 2>/dev/null || echo missing)
+          if [ "$draft" = false ]; then echo "build=false" >> "$GITHUB_OUTPUT"
           else echo "build=true" >> "$GITHUB_OUTPUT"; fi
 
   build:
@@ -195,8 +196,12 @@ jobs:
         with:
           pattern: rpms-*
           path: rpms
-      - name: GitHub Release with the RPMs
-        run: gh release create "$TAG" rpms/*/*.rpm --title "$TAG" --notes "kernel-zeta, built from the CachyOS kernel. Install with zeta kernel zeta."
+      - name: Draft GitHub Release with the RPMs
+        run: |
+          # a draft left by a run that failed halfway is replaced
+          if gh release view "$TAG" >/dev/null 2>&1; then gh release delete "$TAG" --yes; fi
+          gh release create "$TAG" rpms/*/*.rpm --draft --title "$TAG" \
+            --notes "kernel-zeta, built from the CachyOS kernel. Install with zeta kernel zeta."
       - uses: actions/checkout@v4
         with:
           ref: gh-pages
@@ -213,8 +218,11 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add repo
-          git commit -qm "kernel-zeta repository: $TAG"
+          git diff --cached --quiet || git commit -qm "kernel-zeta repository: $TAG"
           git push origin HEAD:gh-pages
+      - name: Publish the release
+        # last, so a failure above leaves a draft and the next run builds this version again
+        run: gh release edit "$TAG" --draft=false
       - name: Keep the 3 newest kernel releases
         run: |
           gh release list --limit 100 --json tagName,createdAt \

@@ -22,6 +22,7 @@
 %define _cachyos_release 1
 # Zeta rebuilds of the same CachyOS release: back to 1 on each new release
 %define _zeta_build 1
+%define _zeta_inputs 0ba8e8693df49868
 
 %define _rpmver %{version}-%{release}
 %define _kver %{_rpmver}.%{_arch}

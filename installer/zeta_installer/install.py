@@ -117,6 +117,9 @@ def validate(cfg) -> list:
             errs.append("The Zeta kernel is not published yet")
         elif cfg.get("cpu_v3") is False:
             errs.append("This CPU cannot run the Zeta kernel (needs x86-64-v3)")
+        if cfg["bootloader"] != "grub":
+            # grubby picks the boot entries; systemd-boot would leave it without a default
+            errs.append("The Zeta kernel needs the GRUB bootloader")
     for key, known in (("language", LANGUAGES), ("keymap", KEYMAPS), ("timezone", TIMEZONES)):
         if cfg[key] not in known:
             errs.append(f"Unknown {key}: {cfg[key]}")

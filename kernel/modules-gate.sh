@@ -19,6 +19,8 @@ dnf -y -q install "https://zfsonlinux.org/fedora/zfs-release-2-8.fc$rel.noarch.r
 dnf -y -q install --setopt=tsflags=noscripts zfs-dkms >/dev/null
 zver=$(rpm -q --qf '%{VERSION}' zfs-dkms)
 zfs=fail
+# noscripts skipped the package's own "dkms add"
+dkms add -m zfs -v "$zver" >/dev/null 2>&1 || true
 if dkms install --no-depmod -m zfs -v "$zver" -k "$kver" > /tmp/zfs.log 2>&1 && \
    find "/lib/modules/$kver" -name 'zfs.ko*' | grep -q .; then zfs=ok; fi
 

@@ -56,7 +56,7 @@ accel=(-accel tcg -cpu max)
 timeout "$timeout" qemu-system-x86_64 "${accel[@]}" -m 2G -smp 2 -nographic -no-reboot \
     -kernel "$vmlinuz" -initrd "$work/initrd.img" \
     -drive file="$work/disk.raw",format=raw,if=virtio \
-    -append "root=/dev/vda rw console=ttyS0 selinux=0 panic=-1" \
+    -append "root=/dev/vda rw console=ttyS0 selinux=0 panic=-1 module.sig_enforce=1" \
     -serial file:"$log" -monitor none -display none >/dev/null 2>&1 || true
 
 rm -rf "$work/disk.raw" "$root"
