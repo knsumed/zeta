@@ -75,7 +75,8 @@ def kde_lnf_defaults(cfg) -> str:
         "[Wallpaper]\nImage=Zeta\n\n"
         "[kcminputrc][Mouse]\ncursorTheme=breeze_cursors\n\n"
         "[kwinrc][org.kde.kdecoration2]\nlibrary=org.kde.breeze\ntheme=Breeze\n\n"
-        "[ksplashrc][KSplash]\nTheme=None\n"
+        # No splash between login and desktop. Engine=none, or plasma-ksplash.service fails at each login.
+        "[ksplashrc][KSplash]\nEngine=none\nTheme=None\n"
     )
 
 
