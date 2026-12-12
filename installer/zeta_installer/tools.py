@@ -1,0 +1,368 @@
+"""zeta update, zeta desktop, zeta theme and zeta kernel: look after an installed Zeta.
+
+They reuse the installer's own code (install.wallpaper, boot_splash, ...) with the installed
+system as the target, and record what they change in rebrand.STATE.
+"""
+import os
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+from . import branding, install, rebrand
+from .config import DESKTOPS, DISPLAY_MANAGERS, GRAPHICAL_BASE, KERNELS, THEMES, X11_BASE
+
+DM_LINK = "etc/systemd/system/display-manager.service"
+
+
+class Shell:
+    """Runs commands on the real system. Tests give a fake one."""
+
+    def run(self, cmd: str) -> int:
+        print(f"$ {cmd}", flush=True)
+        return subprocess.run(["bash", "-o", "pipefail", "-c", cmd]).returncode
+
+    def out(self, cmd: str) -> tuple:
+        p = subprocess.run(["bash", "-o", "pipefail", "-c", cmd], capture_output=True, text=True)
+        return p.returncode, p.stdout
+
+    def has(self, prog: str) -> bool:
+        return shutil.which(prog) is not None
+
+
+def _r(root: Path) -> str:
+    return "" if root == Path("/") else str(root)
+
+
+def _err(cmd: str, msg: str) -> int:
+    print(f"zeta {cmd}: {msg}", file=sys.stderr)
+    return 2
+
+
+def _save(root: Path, cfg):
+    rebrand._write(root, rebrand.STATE, rebrand.state_json(cfg))
+
+
+def _apply(acts, sh) -> int:
+    """Carry out install actions on the installed system; the first failing command stops it."""
+    for a in acts:
+        if isinstance(a, install.Cmd):
+            code = sh.run(a.sh)
+            if code and not a.may_fail:
+                return code
+        else:
+            install.apply(a, log=lambda line: None)
+    return 0
+
+
+# --- zeta update ----------------------------------------------------------------------
+
+UPDATE_USAGE = """\
+usage: zeta update [-y]
+
+Updates everything: packages (dnf), Flatpak apps and firmware (fwupd).
+On Btrfs, a snapper snapshot is taken before and after, so the update can be undone
+with snapper undochange or by booting the snapshot.
+  -y   do not ask before installing"""
+
+
+def update_main(args, root=Path("/"), sh=None) -> int:
+    root, sh = Path(root), sh or Shell()
+    if args and args[0] in ("-h", "--help"):
+        print(UPDATE_USAGE)
+        return 0
+    if any(a not in ("-y", "--yes") for a in args):
+        print(UPDATE_USAGE, file=sys.stderr)
+        return 2
+    rebrand._as_root("zeta", ["update", *args], root)
+    yes = " -y" if args else ""
+    pre = None
+    if (root / "etc/snapper/configs/root").exists():
+        code, out = sh.out("snapper -c root create --type pre --cleanup-algorithm number "
+                           "--print-number --description 'zeta update'")
+        pre = out.strip() if code == 0 and out.strip().isdigit() else None
+        print(f"Snapshot {pre} taken before the update." if pre else "zeta update: no snapshot (snapper failed)")
+    code = sh.run(f"dnf upgrade --refresh{yes}")
+    failed = ["packages (dnf)"] if code else []
+    if sh.has("flatpak") and sh.run(f"flatpak update{' -y --noninteractive' if yes else ''}"):
+        failed.append("Flatpak apps")
+    if sh.has("fwupdmgr"):
+        sh.run("fwupdmgr refresh --force")
+        if sh.run(f"fwupdmgr update{yes}") not in (0, 2):     # 2: nothing to update
+            failed.append("firmware")
+    if pre:
+        sh.out(f"snapper -c root create --type post --pre-number {pre} --cleanup-algorithm number "
+               "--description 'zeta update'")
+        print(f"Snapshots {pre} (before) and {int(pre) + 1} (after): snapper status {pre}..{int(pre) + 1} "
+              "lists what changed.")
+    if failed:
+        print(f"zeta update: these updates failed: {', '.join(failed)}", file=sys.stderr)
+        return 1
+    if sh.out("dnf needs-restarting -r")[0] == 1:
+        print("Restart to finish the update (a new kernel or system library is in use).")
+    else:
+        print("Everything is up to date.")
+    return 0
+
+
+# --- zeta desktop ---------------------------------------------------------------------
+
+DESKTOP_USAGE = """\
+usage: zeta desktop [list]
+       zeta desktop add NAME [-y]
+       zeta desktop remove NAME [-y]
+
+Installs or removes a desktop with dnf, with Zeta's wallpaper and login screen.
+The first desktop also gets a login screen and starts at boot; removing the last one
+goes back to the console."""
+
+
+def installed_desktops(root: Path, cfg) -> list:
+    """From the state, or for systems installed before it was recorded, from what is on disk."""
+    if "desktops" in cfg:
+        return list(cfg["desktops"])
+    found = []
+    if (root / f"usr/share/plasma/look-and-feel/{branding.KDE_LNF}").exists():
+        found.append("kde")
+    if (root / "usr/share/glib-2.0/schemas/90_zeta.gschema.override").exists():
+        found.append("gnome")
+    return found
+
+
+def _dm_enabled(root: Path) -> bool:
+    return (root / DM_LINK).exists()       # False for a broken link: its login screen was removed
+
+
+def _desktop_cfg(cfg, name, dm):
+    return dict(cfg, desktop=name, display_manager=dm)
+
+
+def desktop_main(args, root=Path("/"), sh=None) -> int:
+    root, sh = Path(root), sh or Shell()
+    cfg = rebrand._load(root)
+    have = installed_desktops(root, cfg)
+    words = [a for a in args if a not in ("-y", "--yes")]
+    yes = " -y" if len(words) < len(args) else ""
+    if not words or words[0] == "list":
+        print("Desktops (* installed):")
+        for key, (label, *_rest) in DESKTOPS.items():
+            if key != "none":
+                print(f"  {'*' if key in have else ' '} {key:<9} {label}")
+        print("\nzeta desktop add NAME / zeta desktop remove NAME")
+        return 0
+    if words[0] in ("-h", "--help", "help"):
+        print(DESKTOP_USAGE)
+        return 0
+    if words[0] not in ("add", "remove") or len(words) != 2:
+        print(DESKTOP_USAGE, file=sys.stderr)
+        return 2
+    action, name = words
+    if name not in DESKTOPS or name == "none":
+        return _err("desktop", f"unknown desktop \"{name}\". zeta desktop list shows them.")
+    rebrand._as_root("zeta", ["desktop", *args], root)
+    if action == "add":
+        return _add_desktop(root, sh, cfg, have, name, yes)
+    if name not in have:
+        return _err("desktop", f"{name} was not installed with zeta (zeta desktop list)")
+    return _remove_desktop(root, sh, cfg, have, name, yes)
+
+
+def _add_desktop(root, sh, cfg, have, name, yes) -> int:
+    label, pkgs, dm, copr, x11 = DESKTOPS[name]
+    first_dm = not _dm_enabled(root)
+    if copr and sh.run(f"dnf -y copr enable {copr}"):
+        return _err("desktop", f"could not enable the COPR {copr}")
+    pkgs = pkgs + GRAPHICAL_BASE + (X11_BASE if x11 else []) + (DISPLAY_MANAGERS[dm][1] if first_dm else [])
+    code = sh.run(f"dnf install{yes} {install.KEEP_BRANDING} {' '.join(pkgs)}")
+    if code:
+        return code
+    dcfg = _desktop_cfg(cfg, name, dm if first_dm else "none")
+    code = _apply(install.wallpaper(dcfg, _r(root)), sh)
+    if first_dm:
+        code = code or sh.run(f"systemctl enable --force {dm}") or sh.run("systemctl set-default graphical.target")
+    if code:
+        return code
+    cfg["desktops"] = [*have, name] if name not in have else have
+    _save(root, cfg)
+    print(f"{label} is installed." + (f" It starts at the next boot (or now: sudo systemctl start {dm})."
+                                      if first_dm else " Pick it on the login screen."))
+    return 0
+
+
+def _remove_desktop(root, sh, cfg, have, name, yes) -> int:
+    label, pkgs, *_rest = DESKTOPS[name]
+    left = [d for d in have if d != name]
+    code = sh.run(f"dnf remove{yes} {' '.join(pkgs)}")
+    if code:
+        return code
+    if not left:
+        sh.run("systemctl disable display-manager.service")
+        sh.run("systemctl set-default multi-user.target")
+        msg = "The system starts in the console from the next boot."
+    elif not _dm_enabled(root):
+        # its login screen went with it: give the remaining desktop its own
+        dm = DESKTOPS[left[0]][2]
+        code = (sh.run(f"dnf install -y {' '.join(DISPLAY_MANAGERS[dm][1])}") or
+                _apply(install.login_screen(_desktop_cfg(cfg, left[0], dm), _r(root)), sh) or
+                sh.run(f"systemctl enable --force {dm}"))
+        if code:
+            return code
+        msg = f"The login screen is now {DISPLAY_MANAGERS[dm][0]}."
+    else:
+        msg = ""
+    cfg["desktops"] = left
+    _save(root, cfg)
+    print(f"{label} is removed. {msg}".strip())
+    return 0
+
+
+# --- zeta theme -----------------------------------------------------------------------
+
+THEME_USAGE = """\
+usage: zeta theme [dark|light]
+
+Switches Zeta between white on black (dark) and black on white (light): wallpaper,
+login and lock screens, boot splash, GRUB menu, and your own desktop session.
+No argument shows the current theme."""
+
+
+def theme_system(root: Path, sh, theme: str) -> int:
+    """Every file the installer wrote in the theme's colours (needs root)."""
+    cfg = rebrand._load(root)
+    cfg["theme"] = theme
+    r, acts = _r(root), []
+    for d in installed_desktops(root, cfg):
+        dm = cfg.get("display_manager", "auto")
+        acts += install.wallpaper(dict(cfg, desktop=d, display_manager=dm if dm != "auto" else DESKTOPS[d][2]), r)
+    if (root / branding.THEME_DIR.lstrip("/") / "zeta.plymouth").exists():
+        acts += install.boot_splash(cfg, r) + [install.Cmd("plymouth-set-default-theme -R zeta", may_fail=True)]
+    if (root / branding.GRUB_THEME_DIR.lstrip("/") / "theme.txt").exists():
+        acts += install.grub_menu_theme(cfg, r)
+    code = _apply(acts, sh)
+    if code == 0:
+        _save(root, cfg)
+    return code
+
+
+def theme_session(sh, theme: str):
+    """The running desktop session of the user who asked (not root)."""
+    if sh.has("plasma-apply-lookandfeel"):
+        sh.run(f"plasma-apply-lookandfeel -a {branding.KDE_LNF}")
+        sh.run(f"plasma-apply-wallpaperimage {branding.WALLPAPER_DIR}/zeta.png")
+    if sh.has("gsettings"):
+        scheme = "prefer-dark" if theme == "dark" else "default"
+        sh.run(f"gsettings set org.gnome.desktop.interface color-scheme {scheme}")
+
+
+def theme_main(args, root=Path("/"), sh=None) -> int:
+    root, sh = Path(root), sh or Shell()
+    cfg = rebrand._load(root)
+    if not args or args[0] in ("-h", "--help", "list"):
+        print(THEME_USAGE + "\n")
+        for key, (label, *_c) in THEMES.items():
+            print(f"  {'*' if cfg['theme'] == key else ' '} {key:<6} {label}")
+        return 0
+    system = args[0] == "--system"
+    theme = args[1] if system and len(args) > 1 else args[0]
+    if theme not in THEMES:
+        return _err("theme", f"unknown theme \"{theme}\" (dark or light)")
+    if system or os.geteuid() == 0 or root != Path("/"):
+        code = theme_system(root, sh, theme)
+        if code == 0 and not system:
+            if root == Path("/"):
+                # as root, the desktop settings would land in root's own account
+                print("Your open desktop session keeps its colours: run zeta theme without sudo to change it too.")
+            else:
+                theme_session(sh, theme)
+    else:
+        # the files as root, then the session as the user who asked
+        code = sh.run(f"sudo /usr/bin/zeta theme --system {theme}")
+        if code == 0:
+            theme_session(sh, theme)
+    if code == 0 and not system:
+        print(f"Theme: {THEMES[theme][0]}. The boot splash and GRUB change at the next boot.")
+    return code
+
+
+# --- zeta kernel ----------------------------------------------------------------------
+
+KERNEL_USAGE = """\
+usage: zeta kernel [list]
+       zeta kernel NAME [-y] [--force]
+
+Installs a kernel and boots it by default. The current kernel stays installed: pick it
+in the boot menu if the new one does not start. COPR kernels are not signed for Secure
+Boot; --force installs one anyway."""
+
+
+def _family(pkg_name: str) -> str:
+    """kernel-cachyos-core -> kernel-cachyos"""
+    return re.sub(r"-(core|modules.*|devel.*)$", "", pkg_name)
+
+
+def current_kernel(sh) -> str:
+    code, out = sh.out("grubby --default-kernel")
+    m = re.search(r"vmlinuz-(\S+)", out) if code == 0 else None
+    if not m:
+        return ""
+    code, name = sh.out(f"rpm -qf --qf '%{{NAME}}' /lib/modules/{m.group(1)}/vmlinuz")
+    fam = _family(name.strip()) if code == 0 else ""
+    return next((k for k, (_l, pkgs, _c) in KERNELS.items() if pkgs[0] == fam), "")
+
+
+def _new_kver(root: Path, sh, pkgs) -> str:
+    """The newest kernel version the packages put in /boot."""
+    names = " ".join(f"{p} {p}-core" for p in pkgs)
+    _code, out = sh.out(f"rpm -ql {names} 2>/dev/null")
+    kvers = set(re.findall(r"^/lib/modules/([^/\s]+)/vmlinuz$", out, re.M))
+    boot = [(root / f"boot/vmlinuz-{k}", k) for k in kvers]
+    boot = [(p.stat().st_mtime, k) for p, k in boot if p.exists()]
+    return max(boot)[1] if boot else ""
+
+
+def kernel_main(args, root=Path("/"), sh=None) -> int:
+    root, sh = Path(root), sh or Shell()
+    words = [a for a in args if not a.startswith("-")]
+    flags = [a for a in args if a.startswith("-")]
+    if any(f not in ("-y", "--yes", "--force", "-h", "--help") for f in flags):
+        print(KERNEL_USAGE, file=sys.stderr)
+        return 2
+    if "-h" in flags or "--help" in flags:
+        print(KERNEL_USAGE)
+        return 0
+    if not words or words[0] == "list":
+        cur = current_kernel(sh)
+        print("Kernels (* boots by default):")
+        for key, (label, *_rest) in KERNELS.items():
+            print(f"  {'*' if key == cur else ' '} {key:<8} {label}")
+        return 0
+    name = words[0]
+    if name not in KERNELS or len(words) > 1:
+        return _err("kernel", f"unknown kernel \"{' '.join(words)}\". zeta kernel list shows them.")
+    rebrand._as_root("zeta", ["kernel", *args], root)
+    label, pkgs, copr = KERNELS[name]
+    if copr and "--force" not in flags and "enabled" in sh.out("mokutil --sb-state")[1]:
+        print(f"zeta kernel: Secure Boot is on and {label.split(' (')[0]} is not signed for it: it would not boot.\n"
+              "Turn Secure Boot off in the firmware settings first, or add --force.", file=sys.stderr)
+        return 1
+    if copr and sh.run(f"dnf -y copr enable {copr}"):
+        return _err("kernel", f"could not enable the COPR {copr}")
+    yes = " -y" if {"-y", "--yes"} & set(flags) else ""
+    code = sh.run(f"dnf install{yes} {' '.join(pkgs)}")
+    if code:
+        return code
+    kver = _new_kver(root, sh, pkgs)
+    if not kver:
+        return _err("kernel", f"{pkgs[0]} is installed but no kernel of it was found in /boot")
+    if sh.run(f"grubby --set-default /boot/vmlinuz-{kver}"):
+        return _err("kernel", "could not make it the default boot entry")
+    cfg = rebrand._load(root)
+    cfg["kernel"] = name
+    _save(root, cfg)
+    print(f"{label.split(' (')[0]} {kver} boots by default from the next restart. "
+          "The previous kernel is still in the boot menu.")
+    return 0
+
+
+COMMANDS = {"update": update_main, "desktop": desktop_main, "theme": theme_main, "kernel": kernel_main}

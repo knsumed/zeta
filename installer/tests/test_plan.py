@@ -145,7 +145,9 @@ def test_kde_gets_the_wallpaper_and_its_own_login_screen():
 
 def test_console_install_has_no_wallpaper():
     plan = install.plan(cfg())
-    assert not any(isinstance(a, install.Copy) and "wallpaper" in a.src for s in plan for a in s.actions)
+    # the pictures are only kept in /usr/lib/zeta, for zeta desktop add
+    assert not any(isinstance(a, install.Copy) and "wallpaper" in a.src and "/usr/lib/zeta/" not in a.dst
+                   for s in plan for a in s.actions)
 
 
 def test_any_language_keyboard_and_timezone_fedora_ships():

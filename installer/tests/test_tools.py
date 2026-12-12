@@ -1,0 +1,226 @@
+"""zeta update, desktop, theme and kernel, run against a fake installed system and a fake shell."""
+import json
+
+import pytest
+
+from zeta_installer import branding, install, rebrand, tools
+from zeta_installer.config import DEFAULTS
+
+
+class FakeShell:
+    def __init__(self, out=None, codes=None, progs=()):
+        self.ran, self.outs, self.codes, self.progs = [], out or {}, codes or {}, set(progs)
+
+    def _code(self, cmd):
+        return next((c for k, c in self.codes.items() if cmd.startswith(k)), 0)
+
+    def run(self, cmd):
+        self.ran.append(cmd)
+        return self._code(cmd)
+
+    def out(self, cmd):
+        self.ran.append(cmd)
+        return self._code(cmd), next((o for k, o in self.outs.items() if cmd.startswith(k)), "")
+
+    def has(self, prog):
+        return prog in self.progs
+
+
+def make_system(tmp_path, **over):
+    cfg = dict(DEFAULTS, disk="/dev/vda", username="ana", password="x", **over)
+    for step in install.plan(cfg, "45"):
+        for a in step.actions:
+            if isinstance(a, (install.Write, install.Copy)) and (a.path if isinstance(a, install.Write) else a.dst).startswith(install.ROOT):
+                dst = tmp_path / (a.path if isinstance(a, install.Write) else a.dst)[len(install.ROOT) + 1:]
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                if isinstance(a, install.Write):
+                    dst.write_text(a.content)
+                else:
+                    dst.write_bytes(open(a.src, "rb").read())
+    if cfg["desktop"] != "none":
+        dm = tmp_path / tools.DM_LINK
+        dm.parent.mkdir(parents=True, exist_ok=True)
+        dm.write_text("[Unit]\n")
+    return tmp_path
+
+
+def state(root):
+    return json.loads((root / rebrand.STATE.lstrip("/")).read_text())
+
+
+# --- zeta update ----------------------------------------------------------------------
+
+def test_update_snapshots_around_dnf_flatpak_and_firmware(tmp_path):
+    root = make_system(tmp_path)
+    (root / "etc/snapper/configs").mkdir(parents=True)
+    (root / "etc/snapper/configs/root").write_text("")
+    sh = FakeShell(out={"snapper -c root create --type pre": "41\n"}, codes={"fwupdmgr update": 2},
+                   progs={"flatpak", "fwupdmgr"})
+    assert tools.update_main(["-y"], root=root, sh=sh) == 0
+    order = [c.split()[0] for c in sh.ran]
+    assert order == ["snapper", "dnf", "flatpak", "fwupdmgr", "fwupdmgr", "snapper", "dnf"]
+    assert sh.ran[1] == "dnf upgrade --refresh -y"
+    assert "--type post --pre-number 41" in sh.ran[5]
+
+
+def test_update_without_btrfs_or_extras_just_runs_dnf_and_asks(tmp_path, capsys):
+    root = make_system(tmp_path, filesystem="ext4")
+    sh = FakeShell(codes={"dnf needs-restarting": 1})
+    assert tools.update_main([], root=root, sh=sh) == 0
+    assert sh.ran == ["dnf upgrade --refresh", "dnf needs-restarting -r"]
+    assert "Restart" in capsys.readouterr().out
+
+
+def test_update_reports_a_failure(tmp_path):
+    root = make_system(tmp_path)
+    assert tools.update_main([], root=root, sh=FakeShell(codes={"dnf upgrade": 1})) == 1
+    assert tools.update_main(["--bogus"], root=root, sh=FakeShell()) == 2
+
+
+# --- zeta desktop ---------------------------------------------------------------------
+
+def test_desktop_list_marks_the_installed_one(tmp_path, capsys):
+    root = make_system(tmp_path, desktop="kde")
+    assert tools.desktop_main([], root=root, sh=FakeShell()) == 0
+    out = capsys.readouterr().out
+    assert "* kde" in out and "  gnome" in out and "none" not in out
+
+
+def test_first_desktop_on_a_console_system_gets_a_login_screen(tmp_path):
+    root = make_system(tmp_path)
+    sh = FakeShell()
+    assert tools.desktop_main(["add", "kde", "-y"], root=root, sh=sh) == 0
+    dnf = sh.ran[0]
+    assert dnf.startswith("dnf install -y ") and "@kde-desktop" in dnf and "plasma-login-manager" in dnf
+    assert "--exclude='fedora-release*'" in dnf and "@fonts" in dnf
+    assert "systemctl enable --force plasmalogin" in sh.ran
+    assert "systemctl set-default graphical.target" in sh.ran
+    assert (root / f"usr/share/plasma/look-and-feel/{branding.KDE_LNF}/contents/defaults").exists()
+    assert (root / "usr/share/backgrounds/zeta/zeta.png").exists()
+    assert (root / "etc/xdg/kscreenlockerrc").exists()
+    assert state(root)["desktops"] == ["kde"]
+
+
+def test_second_desktop_keeps_the_login_screen_and_enables_its_copr(tmp_path):
+    root = make_system(tmp_path, desktop="kde")
+    sh = FakeShell()
+    assert tools.desktop_main(["add", "hyprland"], root=root, sh=sh) == 0
+    assert sh.ran[0] == "dnf -y copr enable lionheartp/Hyprland"
+    assert sh.ran[1].startswith("dnf install ") and "hyprland" in sh.ran[1] and "sddm" not in sh.ran[1]
+    assert not any("systemctl" in c for c in sh.ran)
+    assert state(root)["desktops"] == ["kde", "hyprland"]
+
+
+def test_removing_the_last_desktop_goes_back_to_the_console(tmp_path):
+    root = make_system(tmp_path, desktop="kde")
+    sh = FakeShell()
+    assert tools.desktop_main(["remove", "kde", "-y"], root=root, sh=sh) == 0
+    assert sh.ran[0] == "dnf remove -y @kde-desktop"
+    assert "systemctl set-default multi-user.target" in sh.ran
+    assert state(root)["desktops"] == []
+
+
+def test_removing_a_desktop_whose_login_screen_others_used(tmp_path):
+    root = make_system(tmp_path, desktop="kde")
+    tools.desktop_main(["add", "sway"], root=root, sh=FakeShell())
+    (root / tools.DM_LINK).unlink()                       # plasmalogin went with KDE
+    sh = FakeShell()
+    assert tools.desktop_main(["remove", "kde"], root=root, sh=sh) == 0
+    assert "dnf install -y sddm" in sh.ran and "systemctl enable --force sddm" in sh.ran
+    assert state(root)["desktops"] == ["sway"]
+
+
+def test_desktop_refuses_unknown_or_not_installed(tmp_path):
+    root = make_system(tmp_path)
+    assert tools.desktop_main(["add", "windows"], root=root, sh=FakeShell()) == 2
+    assert tools.desktop_main(["remove", "gnome"], root=root, sh=FakeShell()) == 2
+    assert tools.desktop_main(["add"], root=root, sh=FakeShell()) == 2
+
+
+def test_systems_from_before_the_state_find_their_desktop_on_disk(tmp_path):
+    root = make_system(tmp_path, desktop="kde")
+    s = state(root)
+    del s["desktops"]
+    (root / rebrand.STATE.lstrip("/")).write_text(json.dumps(s))
+    assert tools.installed_desktops(root, rebrand._load(root)) == ["kde"]
+
+
+# --- zeta theme -----------------------------------------------------------------------
+
+def test_theme_switches_every_picture_and_the_boot_screens(tmp_path, capsys):
+    root = make_system(tmp_path, desktop="kde")
+    sh = FakeShell(progs={"plasma-apply-lookandfeel"})
+    assert tools.theme_main(["light"], root=root, sh=sh) == 0
+    assets = install.ASSETS
+    assert (root / "usr/share/backgrounds/zeta/zeta.png").read_bytes() == (assets / "wallpaper-light.png").read_bytes()
+    assert (root / "usr/share/backgrounds/zeta/login.png").read_bytes() == (assets / "login-light.png").read_bytes()
+    assert "ColorScheme=BreezeLight" in (root / f"usr/share/plasma/look-and-feel/{branding.KDE_LNF}/contents/defaults").read_text()
+    assert (root / f"{branding.THEME_DIR.lstrip('/')}/logo.png").read_bytes() == (assets / "logo-light.png").read_bytes()
+    assert "plymouth-set-default-theme -R zeta" in sh.ran
+    assert (root / f"{branding.GRUB_THEME_DIR.lstrip('/')}/logo.png").read_bytes() == (assets / "logo-small-light.png").read_bytes()
+    assert f"plasma-apply-lookandfeel -a {branding.KDE_LNF}" in sh.ran
+    assert state(root)["theme"] == "light"
+    # plasmalogin.conf is appended to only once
+    tools.theme_main(["dark"], root=root, sh=FakeShell())
+    assert state(root)["theme"] == "dark"
+
+
+def test_theme_lists_and_refuses_unknown(tmp_path, capsys):
+    root = make_system(tmp_path)
+    assert tools.theme_main([], root=root, sh=FakeShell()) == 0
+    assert "* dark" in capsys.readouterr().out
+    assert tools.theme_main(["blue"], root=root, sh=FakeShell()) == 2
+
+
+def test_theme_on_gnome_sets_the_session_colour_scheme(tmp_path):
+    root = make_system(tmp_path, desktop="gnome")
+    sh = FakeShell(progs={"gsettings"})
+    assert tools.theme_main(["light"], root=root, sh=sh) == 0
+    assert "gsettings set org.gnome.desktop.interface color-scheme default" in sh.ran
+
+
+# --- zeta kernel ----------------------------------------------------------------------
+
+def kernel_sh(sb="SecureBoot disabled", kver="6.18.9-200.lts.fc45.x86_64", **kw):
+    return FakeShell(out={"mokutil": sb, "rpm -ql": f"/lib/modules/{kver}/vmlinuz\n/lib/modules/{kver}/config\n",
+                          "grubby --default-kernel": "/boot/vmlinuz-7.3.8-300.fc45.x86_64\n",
+                          "rpm -qf": "kernel-core"}, **kw)
+
+
+def test_kernel_installs_from_copr_and_boots_it_by_default(tmp_path):
+    root = make_system(tmp_path)
+    (root / "boot/vmlinuz-6.18.9-200.lts.fc45.x86_64").write_text("")
+    sh = kernel_sh()
+    assert tools.kernel_main(["lts", "-y"], root=root, sh=sh) == 0
+    assert "dnf -y copr enable kwizart/kernel-longterm-6.18" in sh.ran
+    assert "dnf install -y kernel-longterm" in sh.ran
+    assert sh.ran[-1] == "grubby --set-default /boot/vmlinuz-6.18.9-200.lts.fc45.x86_64"
+    assert not any("remove" in c for c in sh.ran)
+    assert state(root)["kernel"] == "lts"
+
+
+def test_kernel_refuses_a_copr_kernel_under_secure_boot_unless_forced(tmp_path):
+    root = make_system(tmp_path)
+    (root / "boot/vmlinuz-6.18.9-200.lts.fc45.x86_64").write_text("")
+    sh = kernel_sh(sb="SecureBoot enabled")
+    assert tools.kernel_main(["cachyos"], root=root, sh=sh) == 1
+    assert not any(c.startswith("dnf") for c in sh.ran)
+    assert tools.kernel_main(["lts", "--force"], root=root, sh=kernel_sh(sb="SecureBoot enabled")) == 0
+
+
+def test_kernel_list_shows_the_default(tmp_path, capsys):
+    root = make_system(tmp_path)
+    assert tools.kernel_main([], root=root, sh=kernel_sh()) == 0
+    assert "* fedora" in capsys.readouterr().out
+    assert tools.kernel_main(["linux-zen"], root=root, sh=kernel_sh()) == 2
+
+
+def test_zeta_dispatches_the_tools_and_documents_them(tmp_path, capsys):
+    root = make_system(tmp_path)
+    rebrand.zeta_main(["--help"], root=root)
+    help_ = capsys.readouterr().out
+    for cmd in ("zeta update", "zeta desktop add", "zeta theme", "zeta kernel"):
+        assert cmd in help_
+    sh = FakeShell()
+    assert rebrand.zeta_main(["update"], root=root, sh=sh) == 0
+    assert sh.ran[0] == "dnf upgrade --refresh"

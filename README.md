@@ -55,6 +55,20 @@ The script embeds the installer in the kickstart, runs `livemedia-creator`, writ
 5. Inside the new system, dnf installs the kernel, the desktop and the extra packages.
 6. Bootloader, accounts, snapshots, services. SELinux relabels on first boot.
 
+## On the installed system: the zeta command
+
+| Command | What it does |
+| --- | --- |
+| `zeta update [-y]` | dnf, Flatpak and firmware updates, with a snapper snapshot before and after (Btrfs) |
+| `zeta desktop [list]` | the desktops, `*` for the installed ones |
+| `zeta desktop add NAME` / `remove NAME` | install or remove a desktop, with the Zeta wallpaper and login screen; without a desktop, boot to the console |
+| `zeta theme [dark\|light]` | white on black or black on white: wallpaper, login, lock screen, boot splash, GRUB, the open session |
+| `zeta kernel [list]` / `zeta kernel NAME [--force]` | install fedora, lts, cachyos or xanmod and boot it by default (COPR kernels refuse Secure Boot unless `--force`) |
+| `zeta logo [SIZE]`, `zeta name NAME` | logo size, system name |
+| `zeta refresh` | puts the name and logo back after a generic-release update (dnf runs it) |
+
+`zeta COMMAND --help` tells more. Commands that change the system ask for the sudo password.
+
 ## Status
 
 Checked on Fedora 45:

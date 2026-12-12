@@ -32,11 +32,14 @@ def test_install_records_the_branding_and_ships_the_commands():
     writes = {a.path: a.content for s in plan for a in s.actions if isinstance(a, install.Write)}
     copies = {a.dst for s in plan for a in s.actions if isinstance(a, install.Copy)}
     state = json.loads(writes["/mnt/zeta" + rebrand.STATE])
-    assert state == {"distro_name": "Zeta", "logo": "scythe-medium", "theme": "dark", "boot_theme": "logo", "os_id": "zeta"}
+    assert state == {"distro_name": "Zeta", "logo": "scythe-medium", "theme": "dark", "boot_theme": "logo", "os_id": "zeta",
+                     "kernel": "fedora", "display_manager": "auto", "desktops": []}
     for cmd in ("zeta-logo", "zeta-name"):
         assert f"/mnt/zeta/usr/bin/{cmd}" in writes
     assert "/mnt/zeta/usr/lib/zeta/zeta_installer/rebrand.py" in copies
     assert "/mnt/zeta/usr/lib/zeta/zeta_installer/art/scythe-large.txt" in copies
+    assert "/mnt/zeta/usr/lib/zeta/zeta_installer/tools.py" in copies
+    assert "/mnt/zeta/usr/lib/zeta/zeta_installer/assets/login-light.png" in copies
     assert any("chmod 755 /mnt/zeta/usr/bin/zeta-logo /mnt/zeta/usr/bin/zeta-name" in a.sh
                for s in plan for a in s.actions if isinstance(a, install.Cmd))
 

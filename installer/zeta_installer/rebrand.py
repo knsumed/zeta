@@ -14,7 +14,7 @@ from . import branding, logo
 from .config import DEFAULTS
 
 STATE = "/etc/zeta/branding.json"
-KEYS = ("distro_name", "logo", "theme", "boot_theme")
+KEYS = ("distro_name", "logo", "theme", "boot_theme", "kernel", "display_manager")
 # size given to zeta-logo: logo variant
 SIZES = {"small": "scythe-small", "medium": "scythe-medium", "large": "scythe-large", "none": "name"}
 NAME_RE = r"[\w .-]{1,40}"
@@ -26,6 +26,7 @@ NAME_USAGE = ("usage: zeta-name NEW NAME\n\nRenames the system: os-release, the 
 def state_json(cfg) -> str:
     state = {k: cfg[k] for k in KEYS}
     state["os_id"] = cfg.get("os_id") or branding.distro_id(cfg)
+    state["desktops"] = cfg["desktops"] if "desktops" in cfg else [d for d in [cfg.get("desktop", "none")] if d != "none"]
     return json.dumps(state, indent=2) + "\n"
 
 
@@ -34,7 +35,7 @@ def _load(root: Path) -> dict:
     try:
         cfg.update(json.loads((root / STATE.lstrip("/")).read_text()))
     except (OSError, ValueError):
-        pass
+        cfg["kernel"] = cfg["display_manager"] = ""   # unknown: not recorded before Zeta 0.2
     cfg.setdefault("os_id", branding.distro_id(cfg))
     return cfg
 
@@ -153,20 +154,28 @@ def name_main(args=None, root=Path("/"), run=None) -> int:
 ZETA_HELP = """\
 usage: zeta COMMAND [ARGS]
 
-Zeta's own commands. Each one also exists on its own, as zeta-COMMAND.
+Zeta's own commands. zeta COMMAND --help tells more about one.
 
-  zeta logo [SIZE]   zeta-logo   Logo size for fastfetch and the console login:
-                                 small, medium, large, none. No SIZE lists them.
-  zeta name NAME     zeta-name   Rename the system (os-release, logo, GRUB, boot splash).
-  zeta refresh                   Put Zeta's name and logo back after a system update
-                                 (dnf runs it by itself).
-  zeta --version                 Show the Zeta version.
-  zeta --help                    Show this help.
+  zeta update [-y]             Update packages, Flatpak apps and firmware, with a
+                               Btrfs snapshot before and after.
+  zeta desktop [list]          List the desktops, * for the installed ones.
+  zeta desktop add NAME        Install a desktop (Zeta wallpaper and login screen).
+  zeta desktop remove NAME     Remove it; without a desktop, boot to the console.
+  zeta theme [dark|light]      White on black or black on white, everywhere.
+  zeta kernel [list]           List the kernels, * for the one that boots.
+  zeta kernel NAME [--force]   Install fedora, lts, cachyos or xanmod and boot it.
+  zeta logo [SIZE]             Logo size for fastfetch and the console login:
+                               small, medium, large, none (also zeta-logo).
+  zeta name NAME               Rename the system (also zeta-name).
+  zeta refresh                 Put Zeta's name and logo back after a system update
+                               (dnf runs it by itself).
+  zeta --version               Show the Zeta version.
+  zeta --help                  Show this help.
 
 Changes to the system ask for your password (sudo)."""
 
 
-def zeta_main(args=None, root=Path("/"), run=None, fedora=_rpm_fedora) -> int:
+def zeta_main(args=None, root=Path("/"), run=None, fedora=_rpm_fedora, sh=None) -> int:
     from . import __version__
     args = sys.argv[1:] if args is None else args
     if not args or args[0] in ("-h", "--help", "help"):
@@ -177,6 +186,9 @@ def zeta_main(args=None, root=Path("/"), run=None, fedora=_rpm_fedora) -> int:
         return 0
     if args[0] == "refresh":
         return refresh_main(args[1:], root=root, run=run, fedora=fedora)
+    from . import tools
+    if args[0] in tools.COMMANDS:
+        return tools.COMMANDS[args[0]](args[1:], root=root, sh=sh)
     commands = {"logo": logo_main, "name": name_main}
     if args[0] not in commands:
         print(f"zeta: unknown command \"{args[0]}\". See zeta --help.", file=sys.stderr)
@@ -185,8 +197,9 @@ def zeta_main(args=None, root=Path("/"), run=None, fedora=_rpm_fedora) -> int:
 
 
 # the files the installer copies to /usr/lib/zeta/zeta_installer for these commands
-FILES = ["__init__.py", "branding.py", "config.py", "lists.py", "logo.py", "rebrand.py",
-         "art/scythe-small.txt", "art/scythe-medium.txt", "art/scythe-large.txt"]
+FILES = ["__init__.py", "branding.py", "config.py", "install.py", "lists.py", "logo.py", "rebrand.py", "tools.py",
+         "art/scythe-small.txt", "art/scythe-medium.txt", "art/scythe-large.txt",
+         *[f"assets/{n}-{t}.png" for n in ("wallpaper", "login", "logo", "logo-small", "pixel") for t in ("dark", "light")]]
 LIB = "/usr/lib/zeta"
 
 

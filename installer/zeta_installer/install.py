@@ -146,14 +146,20 @@ def packages(cfg) -> list:
     return list(dict.fromkeys(pkgs))
 
 
-def wallpaper(cfg) -> list:
+def chroot(r: str) -> str:
+    """Prefix that runs a command inside the system at r: arch-chroot during the install, nothing
+    on the installed system itself (r == "")."""
+    return f"arch-chroot {r} " if r else ""
+
+
+def wallpaper(cfg, r: str = ROOT) -> list:
     """The Zeta wallpaper, both versions; the chosen colours are the default where the desktop allows it."""
-    r, w, t = ROOT, branding.WALLPAPER_DIR, cfg["theme"]
+    w, t = branding.WALLPAPER_DIR, cfg["theme"]
     acts = [Copy(str(ASSETS / "wallpaper-dark.png"), f"{r}{w}/zeta-dark.png"),
             Copy(str(ASSETS / "wallpaper-light.png"), f"{r}{w}/zeta-light.png"),
             Copy(str(ASSETS / f"wallpaper-{t}.png"), f"{r}{w}/zeta.png"),
             Copy(str(ASSETS / f"login-{t}.png"), f"{r}{w}/login.png")]
-    acts += login_screen(cfg)
+    acts += login_screen(cfg, r)
     if cfg["desktop"] == "kde":
         kp, lnf = f"{r}/usr/share/wallpapers/Zeta", f"{r}/usr/share/plasma/look-and-feel/{branding.KDE_LNF}"
         acts += [Copy(str(ASSETS / f"wallpaper-{t}.png"), f"{kp}/contents/images/3840x2160.png"),
@@ -166,22 +172,45 @@ def wallpaper(cfg) -> list:
                        f"Image=file://{w}/login.png\n")]
     if cfg["desktop"] == "gnome":
         acts += [Write(f"{r}/usr/share/glib-2.0/schemas/90_zeta.gschema.override", branding.gnome_background_override()),
-                 Cmd(f"arch-chroot {r} glib-compile-schemas /usr/share/glib-2.0/schemas")]
+                 Cmd(f"{chroot(r)}glib-compile-schemas /usr/share/glib-2.0/schemas")]
     return acts
 
 
-def login_screen(cfg) -> list:
+def login_screen(cfg, r: str = ROOT) -> list:
     """The scythe on the login screen, for the login screens that take a picture from a file."""
-    r, img = ROOT, f"{branding.WALLPAPER_DIR}/login.png"
+    img = f"{branding.WALLPAPER_DIR}/login.png"
     dm = display_manager(cfg)
     if dm == "plasmalogin":
         # Plasma Login reads its wallpaper from plasmalogin.conf only (its conf.d is ignored in 6.8).
-        return [Cmd(f"printf '\\n[Greeter][Wallpaper][org.kde.image][General]\\nImage=file://{img}\\n' "
-                    f">> {r}/etc/plasmalogin.conf")]
+        conf = f"{r}/etc/plasmalogin.conf"
+        return [Cmd(f"grep -qs '^Image=file://{img}$' {conf} || "
+                    f"printf '\\n[Greeter][Wallpaper][org.kde.image][General]\\nImage=file://{img}\\n' >> {conf}")]
     if dm == "lightdm":
         return [Write(f"{r}/usr/share/lightdm/lightdm-gtk-greeter.conf.d/90-zeta.conf",
                       f"[greeter]\nbackground={img}\n")]
     return []
+
+
+def boot_splash(cfg, r: str = ROOT) -> list:
+    """The Plymouth theme files (the theme is selected once installed)."""
+    if cfg["boot_theme"] == "off":
+        return []
+    t, d = cfg["theme"], f"{r}{branding.THEME_DIR}"
+    return [Write(f"{d}/zeta.plymouth", branding.plymouth_theme(cfg)),
+            Write(f"{d}/zeta.script", branding.plymouth_script(cfg)),
+            Copy(str(ASSETS / f"logo-{t}.png"), f"{d}/logo.png"),
+            Copy(str(ASSETS / f"pixel-{t}.png"), f"{d}/bar.png")]
+
+
+def grub_menu_theme(cfg, r: str = ROOT) -> list:
+    """The GRUB theme files: read at each boot, no grub2-mkconfig needed when they change."""
+    if cfg["boot_theme"] == "off":
+        return []
+    t, g = cfg["theme"], f"{r}{branding.GRUB_THEME_DIR}"
+    return [Write(f"{g}/theme.txt", branding.grub_theme(cfg)),
+            Copy(str(ASSETS / f"logo-small-{t}.png"), f"{g}/logo.png"),
+            Copy(str(ASSETS / f"pixel-{t}.png"), f"{g}/select_c.png"),
+            Cmd(f"mkdir -p {r}/boot/grub2/fonts && cp {r}/usr/share/grub/unicode.pf2 {r}/boot/grub2/fonts/", may_fail=True)]
 
 
 def coprs(cfg) -> list:
@@ -282,14 +311,7 @@ def plan(cfg, releasever: Optional[str] = None) -> list:
         Cmd(f"genfstab -U {r} | grep -v zram > {r}/etc/fstab"),
         Cmd(f"mkdir -p {r}/etc/kernel && echo \"root=UUID=$(blkid -s UUID -o value {q(root)}) ro{subvol} rhgb quiet\" > {r}/etc/kernel/cmdline"),
     ]
-    if cfg["boot_theme"] != "off":
-        t = cfg["theme"]
-        brand += [
-            Write(f"{r}{branding.THEME_DIR}/zeta.plymouth", branding.plymouth_theme(cfg)),
-            Write(f"{r}{branding.THEME_DIR}/zeta.script", branding.plymouth_script(cfg)),
-            Copy(str(ASSETS / f"logo-{t}.png"), f"{r}{branding.THEME_DIR}/logo.png"),
-            Copy(str(ASSETS / f"pixel-{t}.png"), f"{r}{branding.THEME_DIR}/bar.png"),
-        ]
+    brand += boot_splash(cfg, r)
     steps.append(Step(f"{name} identity", brand))
 
     # --- extra repositories -------------------------------------------------
@@ -317,13 +339,7 @@ def plan(cfg, releasever: Optional[str] = None) -> list:
     if cfg["boot_theme"] != "off":
         post.append(Cmd(f"{ch} plymouth-set-default-theme zeta"))
     if grub:
-        if cfg["boot_theme"] != "off":
-            t = cfg["theme"]
-            g = f"{r}{branding.GRUB_THEME_DIR}"
-            post += [Write(f"{g}/theme.txt", branding.grub_theme(cfg)),
-                     Copy(str(ASSETS / f"logo-small-{t}.png"), f"{g}/logo.png"),
-                     Copy(str(ASSETS / f"pixel-{t}.png"), f"{g}/select_c.png"),
-                     Cmd(f"mkdir -p {r}/boot/grub2/fonts && cp {r}/usr/share/grub/unicode.pf2 {r}/boot/grub2/fonts/", may_fail=True)]
+        post += grub_menu_theme(cfg, r)
         post += [
             Cmd(f"printf 'search --no-floppy --fs-uuid --set=dev %s\\nset prefix=($dev)/grub2\\nexport $prefix\\nconfigfile $prefix/grub.cfg\\n' "
                 f"\"$(blkid -s UUID -o value {q(boot)})\" > {r}/boot/efi/EFI/fedora/grub.cfg"),
@@ -382,6 +398,31 @@ def _run_cmd(c: Cmd, log) -> int:
     return p.wait()
 
 
+def apply(a, log, dry_run: bool = False, title: str = "", run_cmd=None):
+    """Carry out one action. A failing command raises, unless it may fail."""
+    if isinstance(a, Write):
+        log(f"  write {a.path}")
+        if not dry_run:
+            p = Path(a.path)
+            p.parent.mkdir(parents=True, exist_ok=True)
+            if p.is_symlink():      # /etc/os-release is a symlink into /usr/lib
+                p.unlink()
+            p.write_text(a.content)
+    elif isinstance(a, Copy):
+        log(f"  copy {os.path.basename(a.src)} -> {a.dst}")
+        if not dry_run:
+            Path(a.dst).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(a.src, a.dst)
+    else:
+        log(f"  $ {a.sh}")
+        if not dry_run:
+            code = (run_cmd or _run_cmd)(a, log)
+            if code and a.may_fail:
+                log(f"    (ignored: exit code {code})")
+            elif code:
+                raise RuntimeError(f"step \"{title}\": the command failed (exit code {code})")
+
+
 def run(cfg, log: Callable[[str], None], progress: Callable[[int, int], None], dry_run: bool = True):
     """Execute the plan. In dry-run mode nothing is touched, the plan is only printed."""
     steps = plan(cfg)
@@ -390,27 +431,7 @@ def run(cfg, log: Callable[[str], None], progress: Callable[[int, int], None], d
     for i, s in enumerate(steps, 1):
         log(f"[{i}/{len(steps)}] {s.title}")
         for a in s.actions:
-            if isinstance(a, Write):
-                log(f"  write {a.path}")
-                if not dry_run:
-                    p = Path(a.path)
-                    p.parent.mkdir(parents=True, exist_ok=True)
-                    if p.is_symlink():      # /etc/os-release is a symlink into /usr/lib
-                        p.unlink()
-                    p.write_text(a.content)
-            elif isinstance(a, Copy):
-                log(f"  copy {os.path.basename(a.src)} -> {a.dst}")
-                if not dry_run:
-                    Path(a.dst).parent.mkdir(parents=True, exist_ok=True)
-                    shutil.copyfile(a.src, a.dst)
-            else:
-                log(f"  $ {a.sh}")
-                if not dry_run:
-                    code = _run_cmd(a, log)
-                    if code and a.may_fail:
-                        log(f"    (ignored: exit code {code})")
-                    elif code:
-                        raise RuntimeError(f"step \"{s.title}\": the command failed (exit code {code})")
+            apply(a, log, dry_run, s.title)
             done += 1
             progress(done, total)
     log("")
