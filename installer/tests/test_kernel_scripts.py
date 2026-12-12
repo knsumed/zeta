@@ -134,3 +134,60 @@ def test_boot_logo_is_a_224_colour_ppm_in_black_and_white():
     counts = {c: n for n, c in colours}
     assert counts.get((0, 0, 0), 0) > 80 * 80 // 2          # the console's black around the scythe
     assert 80 * 80 // 50 < counts.get((255, 255, 255), 0) < 80 * 80 // 3   # a white scythe, not a white square
+
+
+# --- publishing and the workflow ------------------------------------------------------
+
+@need("createrepo_c", "rpmbuild")
+def test_publish_only_writes_repo_metadata(tmp_path):
+    rpms = tmp_path / "rpms"
+    rpms.mkdir()
+    for name in ("kernel-zeta", "kernel-zeta-core"):
+        spec = tmp_path / f"{name}.spec"
+        spec.write_text(f"Name: {name}\nVersion: 7.3.8\nRelease: 1.1.zeta.fc45\nSummary: t\nLicense: GPL\n"
+                        "BuildArch: noarch\n%description\nt\n%files\n")
+        r = sh("rpmbuild", "-bb", "--define", f"_rpmdir {rpms}", "--define", f"_topdir {tmp_path}/top", str(spec))
+        assert r.returncode == 0, r.stderr
+    pages = tmp_path / "pages"
+    (pages / "img").mkdir(parents=True)
+    (pages / "index.html").write_text("<html>site</html>")
+    r = sh("bash", str(KERNEL / "publish.sh"), str(rpms), "45", "kernel-7.3.8-1.1.zeta", str(pages))
+    assert r.returncode == 0, r.stderr
+    repo = pages / "repo/kernel/fedora-45-x86_64"
+    assert (repo / "repodata/repomd.xml").exists()
+    assert (pages / "index.html").read_text() == "<html>site</html>"
+    assert not list(pages.rglob("*.rpm"))
+    import gzip
+    primary = next((repo / "repodata").glob("*primary.xml*"))
+    text = gzip.open(primary, "rt").read() if primary.suffix == ".gz" else sh("zstd", "-dc", str(primary)).stdout
+    assert 'xml:base="https://github.com/knsumed/zeta/releases/download/kernel-7.3.8-1.1.zeta/"' in text
+    assert sorted(p.relative_to(pages).parts[0] for p in pages.iterdir()) == ["img", "index.html", "repo"]
+
+
+def workflow():
+    import yaml
+    return yaml.safe_load((REPO / ".github/workflows/kernel.yml").read_text())
+
+
+def test_workflow_never_prints_secrets():
+    for job in workflow()["jobs"].values():
+        for step in job.get("steps", []):
+            run = step.get("run", "")
+            if "secrets." in run or any("secrets." in str(v) for v in step.get("env", {}).values()):
+                assert "set -x" not in run and "echo ${{ secrets" not in run and "echo \"${{ secrets" not in run
+                assert "umask 077" in run
+            assert "${{ secrets" not in run, f"secret pasted into a script: {step.get('name')}"
+
+
+def test_workflow_publish_needs_every_gate():
+    jobs = workflow()["jobs"]
+    needs = set(jobs["publish"]["needs"])
+    assert {"build", "verify", "modules", "boot"} <= needs
+    assert set(jobs["verify"]["needs"]) >= {"build"} and set(jobs["boot"]["needs"]) >= {"build"}
+
+
+def test_workflow_watches_cachyos_and_kernel_changes():
+    wf = workflow()
+    on = wf[True] if True in wf else wf["on"]      # yaml reads the key on as True
+    assert on["schedule"][0]["cron"] == "17 */6 * * *"
+    assert "kernel/**" in on["push"]["paths"] and "workflow_dispatch" in on
