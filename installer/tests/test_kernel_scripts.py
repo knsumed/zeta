@@ -29,7 +29,7 @@ def test_make_keys_creates_a_secure_boot_cert_and_gpg_key(tmp_path):
     r = sh("bash", str(KERNEL / "keys/make-keys.sh"), "--no-upload", str(out))
     assert r.returncode == 0, r.stderr
     subject = sh("openssl", "x509", "-in", str(out / "zeta-secureboot.crt"), "-noout", "-subject").stdout
-    assert "CN = Zeta Secure Boot" in subject
+    assert "CN=Zeta Secure Boot" in subject.replace(" = ", "=")      # openssl versions space it differently
     assert sh("openssl", "x509", "-inform", "der", "-in", str(out / "zeta-secureboot.der"), "-noout").returncode == 0
     purpose = sh("openssl", "x509", "-in", str(out / "zeta-secureboot.crt"), "-noout", "-ext", "extendedKeyUsage").stdout
     assert "Code Signing" in purpose
@@ -49,3 +49,88 @@ def test_make_keys_never_overwrites(tmp_path):
     r = sh("bash", str(KERNEL / "keys/make-keys.sh"), "--no-upload", str(out))
     assert r.returncode != 0 and "already" in r.stderr
     assert (out / "zeta-secureboot.key").read_text() == key
+
+
+# --- spec, config, logo ---------------------------------------------------------------
+
+def spec_nevr(spec: Path) -> str:
+    r = sh("rpmspec", "-q", "--srpm", "--qf", "%{VERSION}-%{RELEASE}\n", "--define", "dist .fc45", str(spec))
+    assert r.returncode == 0, r.stderr
+    return r.stdout.strip()
+
+
+def macro(text: str, name: str) -> str:
+    return next(line.split()[2] for line in text.splitlines() if line.startswith(f"%define {name} "))
+
+
+@need("rpmspec")
+def test_spec_release_carries_the_zeta_build():
+    text = (KERNEL / "kernel-zeta.spec").read_text()
+    expected = (f"{macro(text, '_basekver')}.{macro(text, '_stablekver')}-"
+                f"{macro(text, '_cachyos_release')}.{macro(text, '_zeta_build')}.zeta.fc45")
+    assert spec_nevr(KERNEL / "kernel-zeta.spec") == expected
+    r = sh("rpmspec", "-q", "--qf", "%{NAME}\n", "--define", "dist .fc45", str(KERNEL / "kernel-zeta.spec"))
+    names = set(r.stdout.split())
+    assert {"kernel-zeta", "kernel-zeta-core", "kernel-zeta-modules", "kernel-zeta-devel"} <= names
+    assert not any("nvidia" in n for n in names)
+
+
+@need("rpmspec", "rpmdev-vercmp")
+def test_rebuild_of_the_same_tag_sorts_newer(tmp_path):
+    text = (KERNEL / "kernel-zeta.spec").read_text()
+    build = int(macro(text, "_zeta_build"))
+    bumped = tmp_path / "kernel-zeta.spec"
+    bumped.write_text(text.replace(f"%define _zeta_build {build}\n", f"%define _zeta_build {build + 1}\n"))
+    old, new = spec_nevr(KERNEL / "kernel-zeta.spec"), spec_nevr(bumped)
+    r = sh("rpmdev-vercmp", new, old)
+    assert r.returncode == 11, r.stdout            # 11: first is newer
+
+
+def test_spec_carries_the_lockdown_patch_and_mglru_thrashing_protection():
+    text = (KERNEL / "kernel-zeta.spec").read_text()
+    assert "Patch2:         patches/0001-lockdown-in-efi-secure-boot.patch" in text
+    assert "w /sys/kernel/mm/lru_gen/min_ttl_ms - - - - 1000" in text
+    assert "%{_tmpfilesdir}/kernel-zeta.conf" in text
+
+
+def test_spec_signs_only_when_given_the_key():
+    text = (KERNEL / "kernel-zeta.spec").read_text()
+    assert "%if 0%{?_sb_key:1}" in text and "sbsign --key %{_sb_key} --cert %{_sb_cert}" in text
+    assert "Source3:        zeta.config" in text and "Source4:        logo_zeta_clut224.ppm" in text
+
+
+def test_zeta_config_has_every_option_of_the_design():
+    opts = (KERNEL / "zeta.config").read_text()
+    for o in ("-e SCHED_CLASS_EXT", "-e PREEMPT_DYNAMIC", "-e PREEMPT\n", "-e TCP_CONG_BBR3", "-e DEFAULT_BBR3",
+              "-e SECURITY_LOCKDOWN_LSM_EARLY", "-e LOCK_DOWN_IN_EFI_SECURE_BOOT",
+              "-e LRU_GEN\n", "-e LRU_GEN_ENABLED", "-e MODULE_SIG\n", "-e LOGO\n", "-e LOGO_LINUX_CLUT224"):
+        assert o in opts
+
+
+def test_check_config_names_what_is_missing(tmp_path):
+    good = tmp_path / "good"
+    good.write_text("\n".join(["CONFIG_SCHED_BORE=y", "CONFIG_SCHED_CLASS_EXT=y", "CONFIG_HZ_1000=y", "CONFIG_HZ=1000",
+                               "CONFIG_X86_64_VERSION=3", "CONFIG_LTO_CLANG_THIN=y", "CONFIG_PREEMPT_DYNAMIC=y",
+                               "CONFIG_PREEMPT=y", "CONFIG_TCP_CONG_BBR3=y", "CONFIG_DEFAULT_BBR3=y",
+                               'CONFIG_DEFAULT_TCP_CONG="bbr3"', "CONFIG_SECURITY_LOCKDOWN_LSM_EARLY=y",
+                               "CONFIG_LOCK_DOWN_IN_EFI_SECURE_BOOT=y", "CONFIG_LRU_GEN=y", "CONFIG_LRU_GEN_ENABLED=y",
+                               "CONFIG_MODULE_SIG=y", "CONFIG_LOGO=y", "CONFIG_LOGO_LINUX_CLUT224=y"]) + "\n")
+    assert sh("bash", str(KERNEL / "check-config.sh"), str(good)).returncode == 0
+    bad = tmp_path / "bad"
+    bad.write_text(good.read_text().replace("CONFIG_TCP_CONG_BBR3=y", "CONFIG_TCP_CONG_BBR3=m"))
+    r = sh("bash", str(KERNEL / "check-config.sh"), str(bad))
+    assert r.returncode == 1 and "CONFIG_TCP_CONG_BBR3=y" in r.stdout
+
+
+def test_boot_logo_is_a_224_colour_ppm_in_black_and_white():
+    from PIL import Image
+    ppm = KERNEL / "logo/logo_zeta_clut224.ppm"
+    assert ppm.read_bytes()[:2] in (b"P3", b"P6")
+    img = Image.open(ppm).convert("RGB")
+    assert img.size == (80, 80)
+    colours = img.getcolors(10000)
+    assert len(colours) <= 224
+    assert all(r == g == b for _n, (r, g, b) in colours)
+    counts = {c: n for n, c in colours}
+    assert counts.get((0, 0, 0), 0) > 80 * 80 // 2          # the console's black around the scythe
+    assert 80 * 80 // 50 < counts.get((255, 255, 255), 0) < 80 * 80 // 3   # a white scythe, not a white square

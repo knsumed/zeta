@@ -1,0 +1,80 @@
+Lock the kernel down when booted with EFI Secure Boot on, as Fedora's kernel does.
+Adapted for Zeta from Fedora's kernel patch (efi: Lock down the kernel if booted in secure boot mode).
+
+diff -ruN a/arch/x86/kernel/setup.c b/arch/x86/kernel/setup.c
+--- a/arch/x86/kernel/setup.c	2026-12-12 13:04:23.446557516 +0000
++++ b/arch/x86/kernel/setup.c	2026-12-12 13:04:32.677907592 +0000
+@@ -23,6 +23,7 @@
+ #include <linux/pci.h>
+ #include <linux/random.h>
+ #include <linux/root_dev.h>
++#include <linux/security.h>
+ #include <linux/static_call.h>
+ #include <linux/sysfb.h>
+ #include <linux/swiotlb.h>
+@@ -1175,6 +1176,9 @@
+ 			break;
+ 		case efi_secureboot_mode_enabled:
+ 			pr_info("Secure boot enabled\n");
++#ifdef CONFIG_LOCK_DOWN_IN_EFI_SECURE_BOOT
++			security_lock_kernel_down("EFI Secure Boot mode", LOCKDOWN_INTEGRITY_MAX);
++#endif
+ 			break;
+ 		default:
+ 			pr_info("Secure boot could not be determined\n");
+diff -ruN a/include/linux/security.h b/include/linux/security.h
+--- a/include/linux/security.h	2026-12-12 13:04:23.453667531 +0000
++++ b/include/linux/security.h	2026-12-12 13:04:32.678179570 +0000
+@@ -2439,4 +2439,13 @@
+ }
+ #endif /* CONFIG_SECURITY */
+ 
++#ifdef CONFIG_SECURITY_LOCKDOWN_LSM
++extern int security_lock_kernel_down(const char *where, enum lockdown_reason level);
++#else
++static inline int security_lock_kernel_down(const char *where, enum lockdown_reason level)
++{
++	return 0;
++}
++#endif /* CONFIG_SECURITY_LOCKDOWN_LSM */
++
+ #endif /* ! __LINUX_SECURITY_H */
+diff -ruN a/security/lockdown/Kconfig b/security/lockdown/Kconfig
+--- a/security/lockdown/Kconfig	2026-12-12 13:04:23.460611939 +0000
++++ b/security/lockdown/Kconfig	2026-12-12 13:04:32.678344362 +0000
+@@ -16,6 +16,14 @@
+ 	  subsystem is fully initialised. If enabled, lockdown will
+ 	  unconditionally be called before any other LSMs.
+ 
++config LOCK_DOWN_IN_EFI_SECURE_BOOT
++	bool "Lock down the kernel in EFI Secure Boot mode"
++	default n
++	depends on EFI && SECURITY_LOCKDOWN_LSM_EARLY
++	help
++	  Lock the kernel down (integrity) when the firmware booted it with
++	  EFI Secure Boot enabled, as Fedora's kernel does.
++
+ choice
+ 	prompt "Kernel default lockdown mode"
+ 	default LOCK_DOWN_KERNEL_FORCE_NONE
+diff -ruN a/security/lockdown/lockdown.c b/security/lockdown/lockdown.c
+--- a/security/lockdown/lockdown.c	2026-12-12 13:04:23.466594719 +0000
++++ b/security/lockdown/lockdown.c	2026-12-12 13:04:32.678424832 +0000
+@@ -56,6 +56,17 @@
+  * lockdown_is_locked_down - Find out if the kernel is locked down
+  * @what: Tag to use in notice generated if lockdown is in effect
+  */
++/**
++ * security_lock_kernel_down() - Put the kernel into lock-down mode.
++ *
++ * @where: Where the lock-down is originating from (e.g. command line option)
++ * @level: The lock-down level (can only increase)
++ */
++int security_lock_kernel_down(const char *where, enum lockdown_reason level)
++{
++	return lock_kernel_down(where, level);
++}
++
+ static int lockdown_is_locked_down(enum lockdown_reason what)
+ {
+ 	if (WARN(what >= LOCKDOWN_CONFIDENTIALITY_MAX,
