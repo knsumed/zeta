@@ -218,6 +218,14 @@ def test_boot_test_installs_the_kernel_without_its_scriptlets():
     assert "--setopt=tsflags=noscripts" in boot
 
 
+def test_out_of_tree_modules_build_with_the_llvm_toolchain():
+    # ThinLTO objects are LLVM bitcode: akmods passes CC=clang only, and GNU ld cannot link them
+    spec = (KERNEL / "kernel-zeta.spec").read_text()
+    assert "sed -i '1i LLVM ?= 1' %{buildroot}%{_devel_dir}/Makefile" in spec
+    devel_install = spec.index('cp --parents `find  -type f -name "Makefile*"')
+    assert spec.index("sed -i '1i LLVM ?= 1'") > devel_install
+
+
 def test_boot_test_enforces_module_signatures():
     assert "module.sig_enforce=1" in (KERNEL / "boot-test.sh").read_text()
 

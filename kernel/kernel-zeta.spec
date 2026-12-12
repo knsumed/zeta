@@ -22,7 +22,7 @@
 %define _cachyos_release 1
 # Zeta rebuilds of the same CachyOS release: back to 1 on each new release
 %define _zeta_build 1
-%define _zeta_inputs 0ba8e8693df49868
+%define _zeta_inputs cae6711f1847097e
 
 %define _rpmver %{version}-%{release}
 %define _kver %{_rpmver}.%{_arch}
@@ -244,6 +244,9 @@ cd ..
     cp .config %{buildroot}%{_kernel_dir}/config
     cp System.map %{buildroot}%{_kernel_dir}/System.map
     cp --parents `find  -type f -name "Makefile*" -o -name "Kconfig*"` %{buildroot}%{_devel_dir}
+    # out-of-tree modules (akmods, DKMS) build with the LLVM toolchain the kernel was built with:
+    # its ThinLTO objects are LLVM bitcode, which GNU ld cannot link. LLVM= on the command line wins.
+    sed -i '1i LLVM ?= 1' %{buildroot}%{_devel_dir}/Makefile
     rm -rf %{buildroot}%{_devel_dir}/scripts
     rm -rf %{buildroot}%{_devel_dir}/include
     cp -a scripts %{buildroot}%{_devel_dir}
