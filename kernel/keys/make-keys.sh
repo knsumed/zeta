@@ -2,7 +2,8 @@
 # Make Zeta's two kernel signing keys, on your own computer, once.
 #
 #   kernel/keys/make-keys.sh OUTDIR              make the keys, upload them as GitHub Actions
-#                                                secrets, copy the public parts into kernel/keys/
+#                                                secrets, copy the public parts into the installer
+#                                                (installer/zeta_installer/keys/)
 #   kernel/keys/make-keys.sh --no-upload OUTDIR  only make the keys
 #
 # Needs openssl, gpg, and for the upload gh (gh auth login). The private keys stay in OUTDIR:
@@ -15,7 +16,7 @@ REPO=knsumed/zeta
 upload=1
 if [ "${1:-}" = "--no-upload" ]; then upload=0; shift; fi
 out=${1:?usage: make-keys.sh [--no-upload] OUTDIR}
-here=$(cd "$(dirname "$0")" && pwd)
+pub=$(cd "$(dirname "$0")/../../installer/zeta_installer" && pwd)/keys
 
 if [ -e "$out/zeta-secureboot.key" ] || [ -e "$out/zeta-rpm.asc" ]; then
     echo "make-keys: keys already exist in $out, nothing done" >&2
@@ -46,7 +47,8 @@ if [ $upload = 1 ]; then
     gh secret set ZETA_SB_KEY -R "$REPO" < "$out/zeta-secureboot.key"
     gh secret set ZETA_SB_CERT -R "$REPO" < "$out/zeta-secureboot.crt"
     gh secret set ZETA_GPG_KEY -R "$REPO" < "$out/zeta-rpm.asc"
-    cp "$out/zeta-secureboot.der" "$out/RPM-GPG-KEY-zeta" "$here/"
-    echo "Secrets uploaded. Commit kernel/keys/zeta-secureboot.der and kernel/keys/RPM-GPG-KEY-zeta, then push."
+    mkdir -p "$pub"
+    cp "$out/zeta-secureboot.der" "$out/RPM-GPG-KEY-zeta" "$pub/"
+    echo "Secrets uploaded. Commit installer/zeta_installer/keys/ (the two public keys), then push."
 fi
 echo "Keys in $out. Keep a copy of that directory offline; never commit the .key or .asc files."

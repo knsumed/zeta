@@ -16,7 +16,7 @@ from textual.screen import ModalScreen, Screen
 from textual.widgets import Input, Label, ListItem, ListView, OptionList, RichLog, Static
 from textual.widgets.option_list import Option
 
-from . import __version__, install, logo
+from . import __version__, install, kernel_repo, logo
 from .config import (DEFAULTS, DESKTOPS, DISPLAY_MANAGERS, KERNELS, KEYMAPS, LANGUAGES, THEMES,
                      TIMEZONES, colors)
 
@@ -57,7 +57,7 @@ def questions() -> list:
          ("swap", "Swap", "choice", [("zram", "zram (compressed memory)"), ("file", "4 GB swap file"), ("none", "None")], ""),
          ("bootloader", "Bootloader", "choice", [("grub", "GRUB"), ("systemd-boot", "systemd-boot (experimental)")], "")],
         [("kernel", "Kernel", "choice", [(k, v[0]) for k, v in KERNELS.items()],
-          "COPR kernels are not signed: Secure Boot must be off."),
+          "Zeta: the CachyOS kernel, signed for Secure Boot; needs a CPU\nfrom 2013 or later (x86-64-v3). COPR kernels are not signed:\nSecure Boot must be off."),
          ("repos", "Extra repositories", "choice",
           [("both", "RPM Fusion + Flatpak (Flathub)"), ("rpmfusion", "RPM Fusion only"),
            ("flatpak", "Flatpak only"), ("none", "None")], ""),
@@ -385,6 +385,15 @@ class Menu(Screen):
                                  [("no", "No, back to the menu"), ("yes", "Yes, install")], "no", warn), done)
 
 
+def mok_notice(cfg) -> str:
+    """What to do at the first boot when the Zeta key waits for enrolment."""
+    if cfg.get("kernel") != "zeta" or not cfg.get("secure_boot"):
+        return ""
+    return (f"Secure Boot: at the next boot a blue MokManager screen asks to enrol the Zeta key.\n"
+            f"Choose Enroll MOK, Continue, Yes, then type this password: {cfg['mok_password']}\n"
+            "Until then the Fedora kernel boots; the Zeta kernel takes over once the key is enrolled.")
+
+
 class Run(Screen):
     BINDINGS = [("r", "reboot", "Reboot"), ("q", "app.quit", "Quit"), ("escape", "back", "Menu")]
 
@@ -416,6 +425,12 @@ class Run(Screen):
         text = "Esc back to the menu   q quit"
         if ok and not self.app.dry_run:
             text = "r reboot   q quit"
+        notice = mok_notice(self.app.cfg)
+        if ok and notice:
+            log = self.query_one(RichLog)
+            log.write("")
+            for line in notice.splitlines():
+                log.write(line)
         self.query_one("#keys", Static).update(text)
 
     def action_back(self):
@@ -480,6 +495,12 @@ class Zeta(App):
 
     def __init__(self, dry_run=True):
         self.cfg = dict(DEFAULTS)
+        # what the Zeta kernel needs, read from this machine
+        help_text = kernel_repo.ldso_help()
+        self.cfg["cpu_v3"] = kernel_repo.x86_64_v3(help_text)
+        self.cfg["kernel"] = kernel_repo.default_kernel(help_text)
+        self.cfg["secure_boot"] = kernel_repo.live_secure_boot()
+        self.cfg["mok_password"] = kernel_repo.mok_password()
         self.dry_run = dry_run
         self.groups = questions()
         self.q = {entry[0]: entry for group in self.groups for entry in group}

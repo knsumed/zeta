@@ -46,11 +46,108 @@ def test_desktops_come_from_dnf_only(desktop):
 
 
 @pytest.mark.parametrize("kernel", list(KERNELS))
-def test_kernel_and_its_copr(kernel):
+def test_kernel_and_its_copr(kernel, zeta_keys):
     cmds = commands(cfg(kernel=kernel))
     assert any(KERNELS[kernel][1][0] in x for x in cmds)
-    copr = KERNELS[kernel][2]
-    assert any("copr enable" in x for x in cmds) == bool(copr)
+    source = KERNELS[kernel][2]
+    assert any("copr enable" in x for x in cmds) == bool(source and source != "zeta")
+
+
+@pytest.fixture
+def zeta_keys(tmp_path, monkeypatch):
+    """The public keys make-keys.sh puts in the installer package."""
+    from zeta_installer import kernel_repo
+    (tmp_path / "zeta-secureboot.der").write_bytes(b"0\x82cert")
+    (tmp_path / "RPM-GPG-KEY-zeta").write_text("-----BEGIN PGP PUBLIC KEY BLOCK-----\n")
+    monkeypatch.setattr(kernel_repo, "KEYS", tmp_path)
+    return tmp_path
+
+
+def writes_of(c):
+    return {a.path: a.content for s in install.plan(c, "45") for a in s.actions if isinstance(a, install.Write)}
+
+
+def copies_of(c):
+    return {a.dst: a.src for s in install.plan(c, "45") for a in s.actions if isinstance(a, install.Copy)}
+
+
+def test_zeta_kernel_comes_from_the_zeta_repo_with_fedora_as_fallback(zeta_keys):
+    from zeta_installer import kernel_repo
+    c = cfg(kernel="zeta")
+    assert install.validate(c) == []
+    assert list(KERNELS)[0] == "zeta"
+    pkgs = install.packages(c)
+    assert {"kernel-zeta", "kernel-zeta-devel", "kernel"} <= set(pkgs)
+    repo = writes_of(c)["/mnt/zeta" + kernel_repo.REPO_FILE]
+    assert "baseurl=https://knsumed.github.io/zeta/repo/kernel/fedora-$releasever-x86_64/" in repo
+    assert "gpgcheck=1" in repo and f"gpgkey=file://{kernel_repo.GPG_KEY_PATH}" in repo
+    copies = copies_of(c)
+    assert copies["/mnt/zeta" + kernel_repo.GPG_KEY_PATH] == str(zeta_keys / "RPM-GPG-KEY-zeta")
+    assert copies["/mnt/zeta" + kernel_repo.SB_CERT_PATH] == str(zeta_keys / "zeta-secureboot.der")
+    # the repository is there before dnf installs the kernel
+    steps = install.plan(c, "45")
+    repo_step = next(i for i, s in enumerate(steps) if any(getattr(a, "path", "").endswith("zeta-kernel.repo") for a in s.actions))
+    pkg_step = next(i for i, s in enumerate(steps) if s.title.startswith("Kernel, desktop"))
+    assert repo_step < pkg_step
+    assert not any("zeta-kernel.repo" in p for p in writes_of(cfg(kernel="fedora")))
+
+
+def test_cpu_without_v3_falls_back_to_fedora(zeta_keys):
+    from zeta_installer import kernel_repo
+    v3 = "  x86-64-v4\n  x86-64-v3 (supported, searched)\n  x86-64-v2 (supported, searched)\n"
+    v2 = "  x86-64-v4\n  x86-64-v3\n  x86-64-v2 (supported, searched)\n"
+    assert kernel_repo.x86_64_v3(v3) and not kernel_repo.x86_64_v3(v2)
+    assert kernel_repo.default_kernel(v3) == "zeta"
+    assert kernel_repo.default_kernel(v2) == "fedora"
+    errs = install.validate(cfg(kernel="zeta", cpu_v3=False))
+    assert "This CPU cannot run the Zeta kernel (needs x86-64-v3)" in errs
+
+
+def test_zeta_kernel_needs_the_published_keys(tmp_path, monkeypatch):
+    from zeta_installer import kernel_repo
+    monkeypatch.setattr(kernel_repo, "KEYS", tmp_path)        # no keys: the kernel is not published yet
+    assert kernel_repo.default_kernel("x86-64-v3 (supported, searched)") == "fedora"
+    assert "The Zeta kernel is not published yet" in install.validate(cfg(kernel="zeta"))
+
+
+def test_fedora_stays_default_until_the_key_is_enrolled(zeta_keys):
+    from zeta_installer import kernel_repo
+    c = cfg(kernel="zeta")
+    unit = writes_of(c)["/mnt/zeta/etc/systemd/system/zeta-kernel-default.service"]
+    assert "ConditionPathExists=!/var/lib/zeta/kernel-default-done" in unit
+    assert "ExecStart=/usr/bin/zeta kernel --activate" in unit
+    cmds = commands(c)
+    assert any("systemctl --root=/mnt/zeta enable zeta-kernel-default.service" in x for x in cmds)
+    # both kernels arrive in one dnf transaction: the Fedora one is made the default explicitly
+    sets = [x for x in cmds if "grubby --set-default" in x]
+    assert len(sets) == 1 and "grep -v zeta" in sets[0] and sets[0].startswith("arch-chroot /mnt/zeta sh -c ")
+    assert not any("grubby --set-default" in x for x in commands(cfg(kernel="fedora")))
+    assert "mokutil" in install.packages(c)
+
+
+def test_secure_boot_enrols_all_keys_in_one_request(zeta_keys):
+    from zeta_installer import kernel_repo
+    c = cfg(kernel="zeta", secure_boot=True, mok_password="48151623")
+    assert {"akmods", "dkms"} <= set(install.packages(c))
+    cmds = commands(c)
+    assert any(x.endswith("kmodgenca -a") for x in cmds) and any(x.endswith("dkms generate_mok") for x in cmds)
+    imports = [x for x in cmds if "mokutil --import" in x]
+    assert len(imports) == 1
+    for key in (kernel_repo.SB_CERT_PATH, "/etc/pki/akmods/certs/public_key.der", "/var/lib/dkms/mok.pub"):
+        assert "/mnt/zeta" + key in imports[0]
+    assert "--hash-file" in imports[0]
+    assert any("mokutil --generate-hash=48151623" in x for x in cmds)
+
+
+def test_no_mok_request_when_secure_boot_is_off(zeta_keys):
+    cmds = commands(cfg(kernel="zeta", secure_boot=False))
+    assert not any("mokutil --import" in x for x in cmds)
+
+
+def test_mok_password_is_eight_digits():
+    from zeta_installer import kernel_repo
+    pw = kernel_repo.mok_password()
+    assert len(pw) == 8 and pw.isdigit() and pw != kernel_repo.mok_password()
 
 
 def test_auto_layouts():

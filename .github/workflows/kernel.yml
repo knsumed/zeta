@@ -130,11 +130,11 @@ jobs:
           docker run --rm -v "$PWD:/w" -w /w registry.fedoraproject.org/fedora:${{ matrix.rel }} bash -c '
             set -euo pipefail
             dnf -y -q install sbsigntools cpio openssl >/dev/null
-            rpm --import kernel/keys/RPM-GPG-KEY-zeta
+            rpm --import installer/zeta_installer/keys/RPM-GPG-KEY-zeta
             rpm -K rpms/*.rpm | tee /dev/stderr | grep -v "digests signatures OK" && exit 1
             core=$(ls rpms/*-core-[0-9]*.rpm | grep -v modules-core)
             mkdir x && cd x && rpm2cpio ../$core | cpio -id --quiet && cd ..
-            openssl x509 -inform der -in kernel/keys/zeta-secureboot.der -out sb.crt
+            openssl x509 -inform der -in installer/zeta_installer/keys/zeta-secureboot.der -out sb.crt
             sbverify --cert sb.crt x/lib/modules/*/vmlinuz
             bash kernel/check-config.sh x/lib/modules/*/config'
 

@@ -13,7 +13,7 @@ from pathlib import Path
 from shlex import quote as q
 from typing import Callable, Optional
 
-from . import branding, rebrand
+from . import branding, kernel_repo, rebrand
 from .config import (DESKTOPS, DISPLAY_MANAGERS, GRAPHICAL_BASE, KERNELS, KEYMAPS, LANGUAGES, TIMEZONES, X11_BASE,
                      colors)
 
@@ -112,6 +112,11 @@ def validate(cfg) -> list:
         errs.append("No password set")
     elif "\n" in cfg["password"] or ":" in cfg["username"]:
         errs.append("Invalid password")
+    if cfg["kernel"] == "zeta":
+        if not kernel_repo.published():
+            errs.append("The Zeta kernel is not published yet")
+        elif cfg.get("cpu_v3") is False:
+            errs.append("This CPU cannot run the Zeta kernel (needs x86-64-v3)")
     for key, known in (("language", LANGUAGES), ("keymap", KEYMAPS), ("timezone", TIMEZONES)):
         if cfg[key] not in known:
             errs.append(f"Unknown {key}: {cfg[key]}")
@@ -128,6 +133,9 @@ def validate(cfg) -> list:
 def packages(cfg) -> list:
     """Everything installed with dnf inside the new system (never from the ISO)."""
     pkgs = list(KERNELS[cfg["kernel"]][1])
+    if cfg["kernel"] == "zeta":
+        # the Fedora kernel stays as a fallback in the boot menu; mokutil for the default switch
+        pkgs += ["kernel", "mokutil"] + (["akmods", "dkms"] if cfg.get("secure_boot") else [])
     label, de_pkgs, _, _, x11 = DESKTOPS[cfg["desktop"]]
     if de_pkgs:
         pkgs += de_pkgs + GRAPHICAL_BASE + (X11_BASE if x11 else [])
@@ -214,7 +222,24 @@ def grub_menu_theme(cfg, r: str = ROOT) -> list:
 
 
 def coprs(cfg) -> list:
-    return [c for c in (KERNELS[cfg["kernel"]][2], DESKTOPS[cfg["desktop"]][3]) if c]
+    return [c for c in (KERNELS[cfg["kernel"]][2], DESKTOPS[cfg["desktop"]][3]) if c and c != "zeta"]
+
+
+def zeta_kernel_repo(r: str = ROOT) -> list:
+    """The Zeta kernel repository and its keys (written before dnf installs the kernel)."""
+    return [Write(f"{r}{kernel_repo.REPO_FILE}", kernel_repo.repo_file()),
+            Copy(str(kernel_repo.gpg_key()), f"{r}{kernel_repo.GPG_KEY_PATH}"),
+            Copy(str(kernel_repo.sb_cert()), f"{r}{kernel_repo.SB_CERT_PATH}")]
+
+
+def mok_request(cfg, r: str = ROOT) -> list:
+    """Under Secure Boot: the Zeta key and the akmods and DKMS keys (NVIDIA, ZFS), enrolled in
+    one request that the user confirms once in MokManager at the next boot."""
+    keys = " ".join(f"{r}{k}" for k in (kernel_repo.SB_CERT_PATH, kernel_repo.AKMODS_CERT, kernel_repo.DKMS_CERT))
+    return [Cmd(f"{chroot(r)}kmodgenca -a"),
+            Cmd(f"{chroot(r)}dkms generate_mok"),
+            Cmd(f"mokutil --generate-hash={cfg['mok_password']} > /tmp/zeta-mok.hash"),
+            Cmd(f"mokutil --import {keys} --hash-file /tmp/zeta-mok.hash")]
 
 
 def plan(cfg, releasever: Optional[str] = None) -> list:
@@ -321,6 +346,8 @@ def plan(cfg, releasever: Optional[str] = None) -> list:
     for c in coprs(cfg):
         # The chroot is given explicitly because os-release no longer says ID=fedora.
         repo.append(Cmd(f"{ch} dnf -y copr enable {c} fedora-{rel}-x86_64"))
+    if cfg["kernel"] == "zeta":
+        repo += zeta_kernel_repo(r)
     if repo:
         steps.append(Step("Extra repositories", repo))
 
@@ -347,6 +374,8 @@ def plan(cfg, releasever: Optional[str] = None) -> list:
             Cmd(f"efibootmgr -c -d /dev/$(lsblk -no PKNAME {q(efi)}) -p $(cat /sys/class/block/$(basename {q(efi)})/partition) "
                 f"-L {q(name)} -l '\\EFI\\fedora\\shimx64.efi'", may_fail=True),
         ]
+    if cfg["kernel"] == "zeta":
+        post.append(Cmd(f"{ch} sh -c 'grubby --set-default \"$(ls /boot/vmlinuz-*.fc* | grep -v zeta | sort -V | tail -1)\"'"))
     post.append(Cmd(f"{ch} dracut --regenerate-all --force"))
     steps.append(Step("Bootloader", post))
 
@@ -374,6 +403,12 @@ def plan(cfg, releasever: Optional[str] = None) -> list:
     if cfg["repos"] in ("both", "flatpak"):
         fin.append(Cmd(f"{ch} flatpak remote-add --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo", may_fail=True))
     fin.append(Cmd(f"systemctl --root={r} enable NetworkManager"))
+    if cfg["kernel"] == "zeta":
+        # Fedora's kernel boots until the Zeta key is enrolled; then this unit switches to kernel-zeta
+        fin += [Write(f"{r}/etc/systemd/system/{kernel_repo.SERVICE}", kernel_repo.service()),
+                Cmd(f"systemctl --root={r} enable {kernel_repo.SERVICE}")]
+        if cfg.get("secure_boot"):
+            fin += mok_request(cfg, r)
     if cfg["desktop"] != "none":
         fin += wallpaper(cfg)
     dm = display_manager(cfg)

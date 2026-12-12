@@ -24,7 +24,8 @@ def sh(*args, **kw):
 
 @need("openssl", "gpg")
 def test_make_keys_creates_a_secure_boot_cert_and_gpg_key(tmp_path):
-    before = sorted(p.name for p in (KERNEL / "keys").iterdir())
+    installer_keys = REPO / "installer/zeta_installer/keys"
+    before = (sorted(p.name for p in (KERNEL / "keys").iterdir()), installer_keys.exists())
     out = tmp_path / "keys"
     r = sh("bash", str(KERNEL / "keys/make-keys.sh"), "--no-upload", str(out))
     assert r.returncode == 0, r.stderr
@@ -38,7 +39,7 @@ def test_make_keys_creates_a_secure_boot_cert_and_gpg_key(tmp_path):
     for private in ("zeta-secureboot.key", "zeta-rpm.asc"):
         assert (out / private).stat().st_mode & 0o777 == 0o600
     assert "PRIVATE KEY" in (out / "zeta-rpm.asc").read_text()
-    assert sorted(p.name for p in (KERNEL / "keys").iterdir()) == before
+    assert (sorted(p.name for p in (KERNEL / "keys").iterdir()), installer_keys.exists()) == before
 
 
 @need("openssl", "gpg")

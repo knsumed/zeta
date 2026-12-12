@@ -42,8 +42,9 @@ DISPLAY_MANAGERS = {
     "none": ("None (start from the tty)", []),
 }
 
-# key: (label, packages, COPR or None)
+# key: (label, packages, source): source is a COPR, None (Fedora), or "zeta" (the Zeta repository)
 KERNELS = {
+    "zeta": ("Zeta (CachyOS, signed, x86-64-v3)", ["kernel-zeta", "kernel-zeta-devel"], "zeta"),
     "fedora": ("Fedora standard (Secure Boot OK)", ["kernel"], None),
     "lts": ("LTS 6.18 (COPR, no Secure Boot)", ["kernel-longterm"], "kwizart/kernel-longterm-6.18"),
     "cachyos": ("CachyOS (COPR, no Secure Boot)", ["kernel-cachyos"], "bieszczaders/kernel-cachyos"),
