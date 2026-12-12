@@ -35,7 +35,7 @@ def lsblk(kind: str) -> list:
 
 
 def questions() -> list:
-    """The 20 questions, in groups: [[(key, label, kind, choices, help), ...], ...].
+    """The 19 questions, in groups: [[(key, label, kind, choices, help), ...], ...].
 
     kind is "choice" (pick from a list) or "text" (type it).
     """
@@ -70,8 +70,7 @@ def questions() -> list:
         [("desktop", "Desktop", "choice", [(k, v[0]) for k, v in DESKTOPS.items()],
           "Not on the ISO: downloaded and installed with dnf."),
          ("display_manager", "Login screen", "choice", [(k, v[0]) for k, v in DISPLAY_MANAGERS.items()], "")],
-        [("distro_name", "Distro name", "text", None, "Shown at boot, in os-release and in fastfetch."),
-         ("logo", "ASCII logo", "choice", list(logo.VARIANTS.items()), "Shown here, in fastfetch and on the login tty."),
+        [("logo", "ASCII logo", "choice", list(logo.VARIANTS.items()), "Shown here, in fastfetch and on the login tty."),
          ("theme", "Colours", "choice", [(k, v[0]) for k, v in THEMES.items()],
           "Black and white only. Also used for the boot screens.")],
     ]

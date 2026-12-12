@@ -1,4 +1,4 @@
-"""zeta-logo and zeta-name, run against a fake installed system in a temporary directory."""
+"""zeta-logo and zeta refresh, run against a fake installed system in a temporary directory."""
 import json
 
 import pytest
@@ -34,13 +34,14 @@ def test_install_records_the_branding_and_ships_the_commands():
     state = json.loads(writes["/mnt/zeta" + rebrand.STATE])
     assert state == {"distro_name": "Zeta", "logo": "scythe-medium", "theme": "dark", "boot_theme": "logo", "os_id": "zeta",
                      "kernel": "fedora", "display_manager": "auto", "desktops": []}
-    for cmd in ("zeta-logo", "zeta-name"):
+    assert "/mnt/zeta/usr/bin/zeta-name" not in writes
+    for cmd in ("zeta-logo", "zeta"):
         assert f"/mnt/zeta/usr/bin/{cmd}" in writes
     assert "/mnt/zeta/usr/lib/zeta/zeta_installer/rebrand.py" in copies
     assert "/mnt/zeta/usr/lib/zeta/zeta_installer/art/scythe-large.txt" in copies
     assert "/mnt/zeta/usr/lib/zeta/zeta_installer/tools.py" in copies
     assert "/mnt/zeta/usr/lib/zeta/zeta_installer/assets/login-light.png" in copies
-    assert any("chmod 755 /mnt/zeta/usr/bin/zeta-logo /mnt/zeta/usr/bin/zeta-name" in a.sh
+    assert any("chmod 755 /mnt/zeta/usr/bin/zeta-logo /mnt/zeta/usr/bin/zeta" in a.sh
                for s in plan for a in s.actions if isinstance(a, install.Cmd))
 
 
@@ -62,35 +63,12 @@ def test_zeta_logo_without_argument_lists_the_sizes(system, capsys):
     assert rebrand.logo_main(["huge"], root=root, run=run) == 2
 
 
-def test_zeta_name_renames_everywhere(system):
-    root, ran, run = system
-    assert rebrand.name_main(["Nova", "OS"], root=root, run=run) == 0
-    osr = read(root, "/etc/os-release")
-    assert 'NAME="Nova OS"' in osr and 'PRETTY_NAME="Nova OS 45"' in osr and "VERSION_ID=45" in osr
-    assert "ID=zeta" in osr                      # the ID stays: repositories and tools rely on it
-    assert read(root, branding.LOGO_TXT).rstrip().endswith("N O V A   O S")
-    assert "N O V A   O S" in read(root, "/etc/issue")
-    assert "Name=Nova OS" in read(root, branding.THEME_DIR + "/zeta.plymouth")
-    assert 'text = "N O V A   O S"' in read(root, branding.GRUB_THEME_DIR + "/theme.txt")
-    grub = read(root, "/etc/default/grub")
-    assert 'GRUB_DISTRIBUTOR="Nova OS"' in grub and "GRUB_EXTRA=kept" in grub
-    assert json.loads(read(root, rebrand.STATE))["distro_name"] == "Nova OS"
-    assert ["grub2-mkconfig", "-o", "/boot/grub2/grub.cfg"] in ran
-
-
-def test_zeta_name_refuses_a_bad_name(system, capsys):
-    root, ran, run = system
-    assert rebrand.name_main([], root=root, run=run) == 2
-    assert rebrand.name_main(["bad\"name"], root=root, run=run) == 2
-    assert 'NAME="Zeta"' in read(root, "/etc/os-release") and not ran
-
-
 def test_zeta_help_lists_the_commands(system, capsys):
     root, ran, run = system
     for args in ([], ["--help"], ["-h"], ["help"]):
         assert rebrand.zeta_main(args, root=root, run=run) == 0
         out = capsys.readouterr().out
-        assert "zeta-logo" in out and "zeta-name" in out and "--version" in out
+        assert "zeta-logo" in out and "zeta name" not in out and "--version" in out
     assert rebrand.zeta_main(["--version"], root=root, run=run) == 0
     assert capsys.readouterr().out.strip() == "Zeta 0.1.0"
     assert rebrand.zeta_main(["frobnicate"], root=root, run=run) == 2
@@ -100,10 +78,7 @@ def test_zeta_dispatches_to_the_commands(system, capsys):
     root, ran, run = system
     assert rebrand.zeta_main(["logo", "small"], root=root, run=run) == 0
     assert json.loads(read(root, rebrand.STATE))["logo"] == "scythe-small"
-    assert rebrand.zeta_main(["name", "Nova"], root=root, run=run) == 0
-    assert 'NAME="Nova"' in read(root, "/etc/os-release")
-    assert rebrand.zeta_main(["name", "--help"], root=root, run=run) == 0
-    assert "usage: zeta-name" in capsys.readouterr().out
+    assert rebrand.zeta_main(["name", "Nova"], root=root, run=run) == 2      # removed
 
 
 def test_install_ships_the_zeta_command():
@@ -119,7 +94,9 @@ def test_zeta_refresh_repairs_the_identity_after_a_generic_release_update(system
     """dnf replaces /etc/os-release and /etc/issue with Generic ones whenever generic-release-common
     is updated (an upgrade to the next Fedora, or a plain update); zeta refresh puts Zeta back."""
     root, ran, run = system
-    rebrand.name_main(["Nova"], root=root, run=run)
+    # a system installed with another name (before the name question was removed) keeps it
+    state = json.loads(read(root, rebrand.STATE))
+    (root / rebrand.STATE.lstrip("/")).write_text(json.dumps(dict(state, distro_name="Nova")))
     (root / "usr/lib").mkdir(parents=True, exist_ok=True)
     (root / "usr/lib/os-release").write_text('NAME=Generic\nID=generic\nVERSION_ID=46\nPRETTY_NAME="Generic 46 (Generic)"\n')
     (root / "etc/os-release").unlink()

@@ -6,7 +6,7 @@ A Fedora-based distro with an archinstall-style installer that runs in the tty.
 - **Desktops come from dnf**: GNOME, KDE Plasma, XFCE, LXQt, Cinnamon, MATE, Budgie, COSMIC,
   Sway, Hyprland, niri, river, labwc, i3, bspwm, awesome, Qtile, Openbox. The one you pick is
   downloaded during the install.
-- **20 questions**, each answered by picking from a list or typing a value.
+- **19 questions**, each answered by picking from a list or typing a value.
 - **Black and white only**, white on black or black on white.
 - **Kernels**: Fedora, LTS, CachyOS, Xanmod (the last three from COPR, Secure Boot off).
 
@@ -64,7 +64,7 @@ The script embeds the installer in the kickstart, runs `livemedia-creator`, writ
 | `zeta desktop add NAME` / `remove NAME` | install or remove a desktop, with the Zeta wallpaper and login screen; without a desktop, boot to the console |
 | `zeta theme [dark\|light]` | white on black or black on white: wallpaper, login, lock screen, boot splash, GRUB, the open session |
 | `zeta kernel [list]` / `zeta kernel NAME [--force]` | install fedora, lts, cachyos or xanmod and boot it by default (COPR kernels refuse Secure Boot unless `--force`) |
-| `zeta logo [SIZE]`, `zeta name NAME` | logo size, system name |
+| `zeta logo [SIZE]` | logo size (also `zeta-logo`) |
 | `zeta refresh` | puts the name and logo back after a generic-release update (dnf runs it) |
 
 `zeta COMMAND --help` tells more. Commands that change the system ask for the sudo password.

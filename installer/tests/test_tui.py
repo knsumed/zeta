@@ -23,13 +23,14 @@ def text_of(widget) -> str:
     return str(widget.render())
 
 
-def test_twenty_questions_and_install_refused_when_incomplete():
+def test_nineteen_questions_and_install_refused_when_incomplete():
     async def go():
         app = Zeta()
         async with app.run_test(size=(100, 50)) as pilot:
             await open_menu(pilot, app)
-            assert len(app.q) == 20
-            assert len(app.screen.query("ListItem")) == 22          # 20 questions + Install + Quit
+            assert len(app.q) == 19
+            assert len(app.screen.query("ListItem")) == 21          # 19 questions + Install + Quit
+            assert not app.screen.query("#row-distro_name")
             assert text_of(app.screen.query_one("#row-network")).startswith("> ")
             assert "Internet connection: Automatic" in text_of(app.screen.query_one("#info-text"))
             await pilot.press("i")

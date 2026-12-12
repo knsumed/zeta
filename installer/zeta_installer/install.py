@@ -289,13 +289,12 @@ def plan(cfg, releasever: Optional[str] = None) -> list:
         # dnf copr enable, and the identity kept across generic-release updates: see branding
         Write(f"{r}/etc/dnf/plugins/copr.vendor.conf", branding.copr_vendor_conf(rel)),
         Write(f"{r}/etc/dnf/libdnf5-plugins/actions.d/zeta.actions", branding.DNF_ACTION),
-        # zeta-logo and zeta-name: change the logo size or the name later, with the same code
+        # zeta and zeta-logo: look after the installed system with the installer's own code
         Write(f"{r}{rebrand.STATE}", rebrand.state_json(cfg)),
         *[Copy(str(PKG / f), f"{r}{rebrand.LIB}/zeta_installer/{f}") for f in rebrand.FILES],
         Write(f"{r}/usr/bin/zeta-logo", rebrand.launcher("logo_main")),
-        Write(f"{r}/usr/bin/zeta-name", rebrand.launcher("name_main")),
         Write(f"{r}/usr/bin/zeta", rebrand.launcher("zeta_main")),
-        Cmd(f"chmod 755 {r}/usr/bin/zeta-logo {r}/usr/bin/zeta-name {r}/usr/bin/zeta"),
+        Cmd(f"chmod 755 {r}/usr/bin/zeta-logo {r}/usr/bin/zeta"),
         Write(f"{r}/etc/skel/.config/fastfetch/config.jsonc", branding.fastfetch(cfg)),
         # zsh is the default shell. A ~/.zshrc also keeps zsh from opening its first-run wizard.
         Write(f"{r}/etc/skel/.zshrc", branding.ZSHRC),

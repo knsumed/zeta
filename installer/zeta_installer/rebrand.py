@@ -1,4 +1,4 @@
-"""zeta-logo and zeta-name: change the logo size or the distro name on an installed system.
+"""zeta-logo and zeta refresh: the logo size, and Zeta's identity kept across system updates.
 
 The installer copies this package to /usr/lib/zeta and records its choices in STATE; both
 commands re-render the same files the installer wrote, with the same code.
@@ -17,10 +17,7 @@ STATE = "/etc/zeta/branding.json"
 KEYS = ("distro_name", "logo", "theme", "boot_theme", "kernel", "display_manager")
 # size given to zeta-logo: logo variant
 SIZES = {"small": "scythe-small", "medium": "scythe-medium", "large": "scythe-large", "none": "name"}
-NAME_RE = r"[\w .-]{1,40}"
 ISSUE_FILES = ("/etc/issue",)
-NAME_USAGE = ("usage: zeta-name NEW NAME\n\nRenames the system: os-release, the logo, the console login,\n"
-              "the GRUB menu and the boot splash.")
 
 
 def state_json(cfg) -> str:
@@ -110,47 +107,6 @@ def logo_main(args=None, root=Path("/"), run=None) -> int:
     return 0
 
 
-def _set_os_release(root: Path, name: str):
-    p = root / "etc/os-release"
-    text = p.read_text() if p.exists() else ""
-    version = re.search(r"^VERSION_ID=\"?([^\"\n]*)", text, re.M)
-    pretty = f"{name} {version.group(1)}" if version else name
-    lines = [line for line in text.splitlines() if not line.startswith(("NAME=", "PRETTY_NAME="))]
-    p.write_text("\n".join([f'NAME="{name}"', f'PRETTY_NAME="{pretty}"'] + lines) + "\n")
-
-
-def name_main(args=None, root=Path("/"), run=None) -> int:
-    args = sys.argv[1:] if args is None else args
-    root = Path(root)
-    run = run or (lambda cmd: subprocess.run(cmd).returncode)
-    name = " ".join(args).strip()
-    if args and args[0] in ("-h", "--help"):
-        print(NAME_USAGE)
-        return 0
-    if not re.fullmatch(NAME_RE, name):
-        if args:
-            print(f"zeta-name: invalid name \"{name}\" (letters, digits, spaces, . - _; 40 at most)", file=sys.stderr)
-        print(NAME_USAGE, file=sys.stderr)
-        return 2
-    _as_root("zeta-name", args, root)
-    cfg = _load(root)
-    cfg["distro_name"] = name
-    _set_os_release(root, name)
-    _write_logo(root, cfg)
-    if _exists(root, branding.THEME_DIR + "/zeta.plymouth"):
-        _write(root, branding.THEME_DIR + "/zeta.plymouth", branding.plymouth_theme(cfg))
-    if _exists(root, branding.GRUB_THEME_DIR + "/theme.txt"):
-        _write(root, branding.GRUB_THEME_DIR + "/theme.txt", branding.grub_theme(cfg))
-    grub = root / "etc/default/grub"
-    if grub.exists():
-        lines = [line for line in grub.read_text().splitlines() if not line.startswith("GRUB_DISTRIBUTOR=")]
-        grub.write_text("\n".join([f'GRUB_DISTRIBUTOR="{name}"'] + lines) + "\n")
-        if run(["grub2-mkconfig", "-o", "/boot/grub2/grub.cfg"]) != 0:
-            print("zeta-name: grub2-mkconfig failed, the boot menu keeps the old name", file=sys.stderr)
-    print(f"The system is now called {name}.")
-    return 0
-
-
 ZETA_HELP = """\
 usage: zeta COMMAND [ARGS]
 
@@ -166,7 +122,6 @@ Zeta's own commands. zeta COMMAND --help tells more about one.
   zeta kernel NAME [--force]   Install fedora, lts, cachyos or xanmod and boot it.
   zeta logo [SIZE]             Logo size for fastfetch and the console login:
                                small, medium, large, none (also zeta-logo).
-  zeta name NAME               Rename the system (also zeta-name).
   zeta refresh                 Put Zeta's name and logo back after a system update
                                (dnf runs it by itself).
   zeta --version               Show the Zeta version.
@@ -189,7 +144,7 @@ def zeta_main(args=None, root=Path("/"), run=None, fedora=_rpm_fedora, sh=None) 
     from . import tools
     if args[0] in tools.COMMANDS:
         return tools.COMMANDS[args[0]](args[1:], root=root, sh=sh)
-    commands = {"logo": logo_main, "name": name_main}
+    commands = {"logo": logo_main}
     if args[0] not in commands:
         print(f"zeta: unknown command \"{args[0]}\". See zeta --help.", file=sys.stderr)
         return 2
