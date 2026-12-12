@@ -119,3 +119,22 @@ def test_zsh_is_the_default_shell():
     assert any("useradd -m -s /bin/zsh" in x for x in cmds)
     assert any("usermod -s /bin/zsh root" in x for x in cmds)
     assert any("SHELL=/bin/zsh" in x and "/etc/default/useradd" in x for x in cmds)
+
+
+def test_kde_gets_the_wallpaper_and_its_own_login_screen():
+    c = cfg(desktop="kde", theme="light")
+    plan = install.plan(c)
+    writes = {a.path: a for s in plan for a in s.actions if isinstance(a, install.Write)}
+    copies = {a.dst: a.src for s in plan for a in s.actions if isinstance(a, install.Copy)}
+    assert copies["/mnt/zeta/usr/share/wallpapers/Zeta/contents/images/3840x2160.png"].endswith("wallpaper-light.png")
+    assert "LookAndFeelPackage=org.zeta.desktop" in writes["/mnt/zeta/etc/xdg/kdeglobals"].content
+    defaults = writes["/mnt/zeta/usr/share/plasma/look-and-feel/org.zeta.desktop/contents/defaults"].content
+    assert "Image=Zeta" in defaults and "BreezeLight" in defaults
+    cmds = commands(c)
+    assert any("enable --force plasmalogin" in x for x in cmds)
+    assert any("--exclude=plasma-setup" in x for x in cmds)
+
+
+def test_console_install_has_no_wallpaper():
+    plan = install.plan(cfg())
+    assert not any(isinstance(a, install.Copy) and "wallpaper" in a.src for s in plan for a in s.actions)

@@ -11,7 +11,7 @@ X11_BASE = ["@base-x", "xorg-x11-xinit"]
 DESKTOPS = {
     "none": ("None (console only)", [], "none", None, False),
     "gnome": ("GNOME", ["@gnome-desktop"], "gdm", None, False),
-    "kde": ("KDE Plasma", ["@kde-desktop"], "sddm", None, False),
+    "kde": ("KDE Plasma", ["@kde-desktop"], "plasmalogin", None, False),
     "xfce": ("XFCE", ["@xfce-desktop"], "lightdm", None, True),
     "lxqt": ("LXQt", ["@lxqt-desktop"], "sddm", None, True),
     "cinnamon": ("Cinnamon", ["@cinnamon-desktop"], "lightdm", None, True),
@@ -36,6 +36,7 @@ DISPLAY_MANAGERS = {
     "auto": ("Automatic (matches the desktop)", []),
     "gdm": ("GDM", ["gdm"]),
     "sddm": ("SDDM", ["sddm"]),
+    "plasmalogin": ("Plasma Login", ["plasma-login-manager"]),
     "lightdm": ("LightDM", ["lightdm", "lightdm-gtk"]),
     "cosmic-greeter": ("COSMIC Greeter", ["cosmic-greeter"]),
     "none": ("None (start from the tty)", []),

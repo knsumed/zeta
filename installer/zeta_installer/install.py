@@ -21,7 +21,10 @@ ASSETS = Path(__file__).parent / "assets"
 RELEASEVER_FILE = "/etc/zeta/releasever"
 # Desktop groups pull fedora-release-<edition> and fedora-logos, which conflict with the generic-release
 # and generic-logos packages installed with the base system.
-KEEP_BRANDING = "--exclude='fedora-release*' --exclude='fedora-logos*'"
+# The first-boot wizards (plasma-setup, gnome-initial-setup, initial-setup) would ask again for the
+# account the installer has already made: KDE's even replaces the login screen until it is done.
+KEEP_BRANDING = ("--exclude='fedora-release*' --exclude='fedora-logos*' "
+                 "--exclude=plasma-setup --exclude=gnome-initial-setup --exclude='initial-setup*'")
 CA_ANCHORS = "/etc/pki/ca-trust/source/anchors"
 
 
@@ -136,6 +139,25 @@ def packages(cfg) -> list:
         pkgs += ["plymouth-plugin-script", "plymouth-plugin-label"]
     pkgs += cfg["extra_packages"].split()
     return list(dict.fromkeys(pkgs))
+
+
+def wallpaper(cfg) -> list:
+    """The Zeta wallpaper, both versions; the chosen colours are the default where the desktop allows it."""
+    r, w, t = ROOT, branding.WALLPAPER_DIR, cfg["theme"]
+    acts = [Copy(str(ASSETS / "wallpaper-dark.png"), f"{r}{w}/zeta-dark.png"),
+            Copy(str(ASSETS / "wallpaper-light.png"), f"{r}{w}/zeta-light.png"),
+            Copy(str(ASSETS / f"wallpaper-{t}.png"), f"{r}{w}/zeta.png")]
+    if cfg["desktop"] == "kde":
+        kp, lnf = f"{r}/usr/share/wallpapers/Zeta", f"{r}/usr/share/plasma/look-and-feel/{branding.KDE_LNF}"
+        acts += [Copy(str(ASSETS / f"wallpaper-{t}.png"), f"{kp}/contents/images/3840x2160.png"),
+                 Write(f"{kp}/metadata.json", branding.kde_wallpaper_metadata()),
+                 Write(f"{lnf}/metadata.json", branding.kde_lnf_metadata()),
+                 Write(f"{lnf}/contents/defaults", branding.kde_lnf_defaults(cfg)),
+                 Write(f"{r}/etc/xdg/kdeglobals", f"[KDE]\nLookAndFeelPackage={branding.KDE_LNF}\n")]
+    if cfg["desktop"] == "gnome":
+        acts += [Write(f"{r}/usr/share/glib-2.0/schemas/90_zeta.gschema.override", branding.gnome_background_override()),
+                 Cmd(f"arch-chroot {r} glib-compile-schemas /usr/share/glib-2.0/schemas")]
+    return acts
 
 
 def coprs(cfg) -> list:
@@ -302,6 +324,8 @@ def plan(cfg, releasever: Optional[str] = None) -> list:
     if cfg["repos"] in ("both", "flatpak"):
         fin.append(Cmd(f"{ch} flatpak remote-add --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo", may_fail=True))
     fin.append(Cmd(f"systemctl --root={r} enable NetworkManager"))
+    if cfg["desktop"] != "none":
+        fin += wallpaper(cfg)
     dm = display_manager(cfg)
     if cfg["desktop"] != "none" and dm != "none":
         # --force: a desktop group may already have enabled its own login screen (KDE enables plasmalogin).

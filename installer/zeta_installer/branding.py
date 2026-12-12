@@ -48,6 +48,44 @@ PROMPT='%n@%m %~ %# '
 """
 
 
+WALLPAPER_DIR = "/usr/share/backgrounds/zeta"
+KDE_LNF = "org.zeta.desktop"
+
+
+def kde_wallpaper_metadata() -> str:
+    return json.dumps({"KPlugin": {"Id": "Zeta", "Name": "Zeta", "Authors": [{"Name": "Zeta"}],
+                                   "License": "CC-BY-SA-4.0"}}, indent=2) + "\n"
+
+
+def kde_lnf_metadata() -> str:
+    return json.dumps({"KPackageStructure": "Plasma/LookAndFeel", "X-Plasma-APIVersion": "2",
+                       "KPlugin": {"Id": KDE_LNF, "Name": "Zeta", "Description": "Zeta, black and white",
+                                   "Authors": [{"Name": "Zeta"}], "License": "GPL-2.0-or-later"}},
+                      indent=2) + "\n"
+
+
+def kde_lnf_defaults(cfg) -> str:
+    """Plasma's own settings for a fresh account: Breeze in the chosen colours, the Zeta wallpaper."""
+    dark = cfg["theme"] == "dark"
+    return (
+        "[kdeglobals][KDE]\nwidgetStyle=Breeze\n\n"
+        f"[kdeglobals][General]\nColorScheme={'BreezeDark' if dark else 'BreezeLight'}\n\n"
+        f"[kdeglobals][Icons]\nTheme={'breeze-dark' if dark else 'breeze'}\n\n"
+        f"[plasmarc][Theme]\nname={'breeze-dark' if dark else 'default'}\n\n"
+        "[Wallpaper]\nImage=Zeta\n\n"
+        "[kcminputrc][Mouse]\ncursorTheme=breeze_cursors\n\n"
+        "[kwinrc][org.kde.kdecoration2]\nlibrary=org.kde.breeze\ntheme=Breeze\n\n"
+        "[ksplashrc][KSplash]\nTheme=None\n"
+    )
+
+
+def gnome_background_override() -> str:
+    light, dark = f"file://{WALLPAPER_DIR}/zeta-light.png", f"file://{WALLPAPER_DIR}/zeta-dark.png"
+    return (f"[org.gnome.desktop.background]\npicture-uri='{light}'\npicture-uri-dark='{dark}'\n"
+            "picture-options='zoom'\nprimary-color='#000000'\n\n"
+            f"[org.gnome.desktop.screensaver]\npicture-uri='{dark}'\n")
+
+
 def issue(cfg) -> str:
     return logo.render(cfg["logo"], cfg["distro_name"]) + "\n\n\\n (\\l)\n\n"
 
