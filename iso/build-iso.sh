@@ -25,8 +25,15 @@ awk -v f="$payload" '$0 == "@INSTALLER@" { while ((getline line < f) > 0) print 
 proxy=()
 [ -n "${https_proxy:-}" ] && proxy=(--proxy "$https_proxy")
 
+# Lorax boots "Test this media" by default after 60 s: boot "Start Zeta" after 5 s instead.
+templates=$work/templates
+cp -r /usr/share/lorax/templates.d/99-generic "$templates"
+sed -i -e 's/^set default="1"/set default="0"/' -e 's/^set timeout=60/set timeout=5/' \
+    "$templates"/live/config_files/x86/grub2-{efi,bios}.cfg
+grep -q '^set default="0"' "$templates/live/config_files/x86/grub2-efi.cfg"
+
 rm -rf "$out"
-livemedia-creator --make-iso --no-virt --ks "$work/zeta.ks" \
+livemedia-creator --make-iso --no-virt --ks "$work/zeta.ks" --lorax-templates "$templates" \
     --project Zeta --releasever "$rel" --volid "ZETA-$rel" \
     --iso-only --iso-name "zeta-$rel-x86_64.iso" \
     --resultdir "$out" --tmp "$work" --logfile "$work/lmc.log" "${proxy[@]}"
