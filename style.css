@@ -49,6 +49,7 @@ nav a:hover, nav a[aria-current] { border-bottom-color: var(--fg); }
 .home p { margin: 22px 0 0; font-size: 20px; max-width: 26em; }
 .more { display: inline-block; margin-top: 36px; font-size: 15px; text-decoration: none; padding-bottom: 4px; border-bottom: 1px solid var(--fg); }
 .more:hover { border-bottom-width: 2px; padding-bottom: 3px; }
+.more + .more { margin-left: 28px; }
 
 /* pages */
 .page main { padding: 88px 0 96px; }
