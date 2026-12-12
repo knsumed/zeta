@@ -41,7 +41,7 @@ def test_desktops_come_from_dnf_only(desktop):
     assert "--exclude='fedora-release*'" in line and "--exclude='fedora-logos*'" in line
     if DESKTOPS[desktop][3]:
         assert any(f"copr enable {DESKTOPS[desktop][3]} fedora-45-x86_64" in x for x in cmds)
-    enabled = any("enable " + install.display_manager(c) in x for x in cmds)
+    enabled = any("enable --force " + install.display_manager(c) in x for x in cmds)
     assert enabled == (desktop != "none")
 
 

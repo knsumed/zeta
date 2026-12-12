@@ -299,7 +299,8 @@ def plan(cfg, releasever: Optional[str] = None) -> list:
     fin.append(Cmd(f"systemctl --root={r} enable NetworkManager"))
     dm = display_manager(cfg)
     if cfg["desktop"] != "none" and dm != "none":
-        fin += [Cmd(f"systemctl --root={r} enable {dm}"), Cmd(f"systemctl --root={r} set-default graphical.target")]
+        # --force: a desktop group may already have enabled its own login screen (KDE enables plasmalogin).
+        fin += [Cmd(f"systemctl --root={r} enable --force {dm}"), Cmd(f"systemctl --root={r} set-default graphical.target")]
     # Files were written from outside the running system: let SELinux relabel on first boot.
     fin += [Cmd(f"touch {r}/.autorelabel"), Cmd("sync"), Cmd(f"umount -R {r}")]
     steps.append(Step("Finishing", fin))
