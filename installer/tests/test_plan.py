@@ -146,3 +146,15 @@ def test_kde_gets_the_wallpaper_and_its_own_login_screen():
 def test_console_install_has_no_wallpaper():
     plan = install.plan(cfg())
     assert not any(isinstance(a, install.Copy) and "wallpaper" in a.src for s in plan for a in s.actions)
+
+
+def test_any_language_keyboard_and_timezone_fedora_ships():
+    c = cfg(language="ast_ES.UTF-8", keymap="fr-bepo", timezone="America/Montreal", desktop="kde")
+    assert install.validate(c) == []
+    cmds = commands(c)
+    assert any("glibc-langpack-ast" in x for x in cmds)
+    assert any("zoneinfo/America/Montreal" in x for x in cmds)
+    writes = {a.path: a.content for s in install.plan(c, "45") for a in s.actions if isinstance(a, install.Write)}
+    assert "KEYMAP=fr-bepo" in writes["/mnt/zeta/etc/vconsole.conf"]
+    assert any('"XkbVariant" "bepo"' in v for v in writes.values())
+    assert install.validate(cfg(timezone="Mars/Olympus")) != []

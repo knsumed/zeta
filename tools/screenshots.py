@@ -34,6 +34,12 @@ async def shots(theme):
         await pilot.pause(0.3)
         svgs["4-logo"] = app.export_screenshot()
         await pilot.press("escape")
+        app.screen.ask("timezone")
+        await pilot.pause(0.3)
+        await pilot.press(*"europe/b")
+        await pilot.pause(0.3)
+        svgs["7-filter"] = app.export_screenshot()
+        await pilot.press("escape")
         menu = app.screen.query_one("#menu")
         menu.index = len(menu.children) - 2          # the Install entry: summary of every answer
         await pilot.pause(0.3)

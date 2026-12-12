@@ -45,7 +45,7 @@ def questions() -> list:
           "Everything is downloaded with dnf during the install,\nso a working connection is required.")],
         [("keymap", "Keyboard layout", "choice", [(k, v[0]) for k, v in KEYMAPS.items()],
           "Used on the console and in graphical sessions."),
-         ("language", "Language", "choice", [(x, x) for x in LANGUAGES],
+         ("language", "Language", "choice", [(k, f"{v[0]} - {k}") for k, v in LANGUAGES.items()],
           "System locale. The matching language pack is installed."),
          ("timezone", "Timezone", "choice", [(x, x) for x in TIMEZONES], "")],
         [("disk", "Target disk", "choice", lsblk("disk"),
@@ -99,6 +99,9 @@ def title_bar(app) -> Static:
     return Static(f"{app.cfg['distro_name']} installer {__version__}{mode}", classes="bar")
 
 
+FILTER_FROM = 20
+
+
 class Ask(ModalScreen):
     """One question: a list to pick from, or a text field. preview(key) -> text is shown beside a list."""
     BINDINGS = [("escape", "cancel", "Back")]
@@ -107,6 +110,8 @@ class Ask(ModalScreen):
         super().__init__()
         self.label, self.kind, self.choices = label, kind, choices or []
         self.current, self.hint, self.preview = current, hint, preview
+        # a long list (languages, keyboard layouts, timezones) gets a filter field above it
+        self.filtered = kind == "choice" and len(self.choices) > FILTER_FROM
 
     def compose(self) -> ComposeResult:
         yield title_bar(self.app)
@@ -116,19 +121,44 @@ class Ask(ModalScreen):
                 if self.hint:
                     yield Label(self.hint, id="hint")
                 if self.kind == "choice":
+                    if self.filtered:
+                        yield Input(placeholder="Type to filter", id="filter")
                     yield OptionList(*[Option(text, id=key) for key, text in self.choices])
                     if self.preview:
                         yield Static("", id="preview")
                 else:
                     yield Input(value="" if self.kind == "password" else str(self.current),
                                 password=self.kind == "password")
-        yield Static("Up/Down move   Enter select   Esc back", classes="bar")
+        keys = "Type to filter   Up/Down move" if self.filtered else "Up/Down move"
+        yield Static(f"{keys}   Enter select   Esc back", classes="bar")
 
     def on_mount(self):
         self.query_one("#dialog").border_title = "Select" if self.kind == "choice" else "Type"
         if self.kind == "choice":
             keys = [k for k, _ in self.choices]
             self.query_one(OptionList).highlighted = keys.index(self.current) if self.current in keys else 0
+            if self.filtered:
+                self.query_one("#filter", Input).focus()
+
+    def on_input_changed(self, event):
+        if event.input.id != "filter":
+            return
+        words = event.value.lower().split()
+        ol = self.query_one(OptionList)
+        ol.clear_options()
+        ol.add_options([Option(text, id=key) for key, text in self.choices
+                        if all(w in f"{text} {key}".lower() for w in words)])
+        if ol.option_count:
+            ol.highlighted = 0
+
+    def on_key(self, event):
+        # Up/Down move in the list while the cursor stays in the filter field
+        if self.filtered and event.key in ("up", "down", "pageup", "pagedown") and self.focused is not None \
+                and self.focused.id == "filter":
+            ol = self.query_one(OptionList)
+            {"up": ol.action_cursor_up, "down": ol.action_cursor_down,
+             "pageup": ol.action_page_up, "pagedown": ol.action_page_down}[event.key]()
+            event.stop()
 
     def on_option_list_option_highlighted(self, event):
         if self.preview:
@@ -138,6 +168,11 @@ class Ask(ModalScreen):
         self.dismiss(event.option.id)
 
     def on_input_submitted(self, event):
+        if event.input.id == "filter":
+            ol = self.query_one(OptionList)
+            if ol.highlighted is not None:
+                self.dismiss(ol.get_option_at_index(ol.highlighted).id)
+            return
         self.dismiss(event.value)
 
     def action_cancel(self):

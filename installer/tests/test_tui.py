@@ -1,6 +1,8 @@
 """Drive the real TUI headlessly."""
 import asyncio
 
+from textual.widgets import OptionList
+
 from zeta_installer.app import Ask, Menu, Run, Zeta
 
 
@@ -43,13 +45,13 @@ def test_answer_by_keyboard_then_dry_run_install():
             await open_menu(pilot, app)
             await pilot.press("down")                               # second entry: keyboard layout
             await pilot.pause()
-            assert "Keyboard layout: US" in text_of(app.screen.query_one("#info-text"))
+            assert "Keyboard layout: English (US) - us" in text_of(app.screen.query_one("#info-text"))
             await pilot.press("enter")
             await pilot.pause()
             assert isinstance(app.screen, Ask)
-            await pilot.press("down", "enter")
+            await pilot.press(*"bepo", "enter")                      # type to filter, Enter picks
             await pilot.pause()
-            assert app.cfg["keymap"] == "uk"
+            assert app.cfg["keymap"] == "fr-bepo"
             app.cfg.update(disk="/dev/vda", desktop="gnome")
             app.screen.ask("username")
             await pilot.pause()
@@ -110,4 +112,28 @@ def test_logo_choice_and_black_on_white():
             app.refresh_css()
             await pilot.pause()
             assert app.screen.styles.background.hex.lower().startswith("#ffffff")
+    run(go())
+
+
+def test_long_lists_are_complete_and_filtered_by_typing():
+    async def go():
+        app = Zeta()
+        async with app.run_test(size=(100, 50)) as pilot:
+            await open_menu(pilot, app)
+            app.screen.ask("timezone")
+            await pilot.pause()
+            ask = app.screen
+            assert isinstance(ask, Ask) and ask.query_one(OptionList).option_count > 400
+            await pilot.press(*"montr")
+            await pilot.pause()
+            ol = ask.query_one(OptionList)
+            assert [ol.get_option_at_index(i).id for i in range(ol.option_count)] == ["America/Montreal"]
+            await pilot.press("enter")
+            await pilot.pause()
+            assert app.cfg["timezone"] == "America/Montreal"
+            app.screen.ask("language")
+            await pilot.pause()
+            await pilot.press(*"french (belg", "down", "up", "enter")
+            await pilot.pause()
+            assert app.cfg["language"] == "fr_BE.UTF-8"
     run(go())

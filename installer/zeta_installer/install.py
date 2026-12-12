@@ -14,7 +14,8 @@ from shlex import quote as q
 from typing import Callable, Optional
 
 from . import branding
-from .config import DESKTOPS, DISPLAY_MANAGERS, GRAPHICAL_BASE, KERNELS, X11_BASE, colors
+from .config import (DESKTOPS, DISPLAY_MANAGERS, GRAPHICAL_BASE, KERNELS, KEYMAPS, LANGUAGES, TIMEZONES, X11_BASE,
+                     colors)
 
 ROOT = "/mnt/zeta"
 ASSETS = Path(__file__).parent / "assets"
@@ -110,6 +111,9 @@ def validate(cfg) -> list:
         errs.append("No password set")
     elif "\n" in cfg["password"] or ":" in cfg["username"]:
         errs.append("Invalid password")
+    for key, known in (("language", LANGUAGES), ("keymap", KEYMAPS), ("timezone", TIMEZONES)):
+        if cfg[key] not in known:
+            errs.append(f"Unknown {key}: {cfg[key]}")
     if not re.fullmatch(r"[A-Za-z0-9]([A-Za-z0-9-]{0,62})", cfg["hostname"]):
         errs.append("Invalid hostname (letters, digits, hyphens)")
     if not re.fullmatch(r"[\w .-]{1,40}", cfg["distro_name"]):
@@ -127,7 +131,7 @@ def packages(cfg) -> list:
     if de_pkgs:
         pkgs += de_pkgs + GRAPHICAL_BASE + (X11_BASE if x11 else [])
         pkgs += DISPLAY_MANAGERS[display_manager(cfg)][1]
-    pkgs.append(f"glibc-langpack-{cfg['language'][:2]}")
+    pkgs.append(f"glibc-langpack-{LANGUAGES[cfg['language']][1]}")
     if cfg["filesystem"] == "btrfs":
         pkgs.append("snapper")
     if cfg["swap"] == "zram":
