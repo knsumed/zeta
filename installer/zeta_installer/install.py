@@ -155,7 +155,10 @@ def wallpaper(cfg) -> list:
                  Write(f"{kp}/metadata.json", branding.kde_wallpaper_metadata()),
                  Write(f"{lnf}/metadata.json", branding.kde_lnf_metadata()),
                  Write(f"{lnf}/contents/defaults", branding.kde_lnf_defaults(cfg)),
-                 Write(f"{r}/etc/xdg/kdeglobals", f"[KDE]\nLookAndFeelPackage={branding.KDE_LNF}\n")]
+                 Write(f"{r}/etc/xdg/kdeglobals", f"[KDE]\nLookAndFeelPackage={branding.KDE_LNF}\n"),
+                 # the lock screen shows the scythe, like the login screen
+                 Write(f"{r}/etc/xdg/kscreenlockerrc", "[Greeter][Wallpaper][org.kde.image][General]\n"
+                       f"Image=file://{w}/login.png\n")]
     if cfg["desktop"] == "gnome":
         acts += [Write(f"{r}/usr/share/glib-2.0/schemas/90_zeta.gschema.override", branding.gnome_background_override()),
                  Cmd(f"arch-chroot {r} glib-compile-schemas /usr/share/glib-2.0/schemas")]

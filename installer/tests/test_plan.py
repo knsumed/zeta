@@ -138,6 +138,9 @@ def test_kde_gets_the_wallpaper_and_its_own_login_screen():
     assert copies["/mnt/zeta/usr/share/backgrounds/zeta/login.png"].endswith("login-light.png")
     assert any("[Greeter][Wallpaper][org.kde.image][General]" in x and "login.png" in x
                and x.endswith(">> /mnt/zeta/etc/plasmalogin.conf") for x in cmds)
+    # the lock screen shows the scythe too, not the Plasma default
+    lock = writes["/mnt/zeta/etc/xdg/kscreenlockerrc"].content
+    assert "[Greeter][Wallpaper][org.kde.image][General]" in lock and "login.png" in lock
 
 
 def test_console_install_has_no_wallpaper():
