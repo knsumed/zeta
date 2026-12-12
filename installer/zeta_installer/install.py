@@ -13,12 +13,13 @@ from pathlib import Path
 from shlex import quote as q
 from typing import Callable, Optional
 
-from . import branding
+from . import branding, rebrand
 from .config import (DESKTOPS, DISPLAY_MANAGERS, GRAPHICAL_BASE, KERNELS, KEYMAPS, LANGUAGES, TIMEZONES, X11_BASE,
                      colors)
 
 ROOT = "/mnt/zeta"
-ASSETS = Path(__file__).parent / "assets"
+PKG = Path(__file__).parent
+ASSETS = PKG / "assets"
 RELEASEVER_FILE = "/etc/zeta/releasever"
 # Desktop groups pull fedora-release-<edition> and fedora-logos, which conflict with the generic-release
 # and generic-logos packages installed with the base system.
@@ -233,7 +234,7 @@ def plan(cfg, releasever: Optional[str] = None) -> list:
     steps.append(Step("Mounting", mount))
 
     # --- base system --------------------------------------------------------
-    base = ["@core", "dnf5-plugins", "NetworkManager", "sudo", "zsh", "fastfetch", "plymouth", "efibootmgr"]
+    base = ["@core", "dnf5-plugins", "NetworkManager", "sudo", "zsh", "fastfetch", "plymouth", "efibootmgr", "python3"]
     base += ["grub2-efi-x64", "grub2-tools", "grub2-common", "shim-x64"] if grub else ["systemd-boot", "sdubby"]
     if btrfs:
         base.append("btrfs-progs")
@@ -255,6 +256,12 @@ def plan(cfg, releasever: Optional[str] = None) -> list:
         Write(f"{r}/etc/issue", branding.issue(cfg)),
         Write(f"{r}{branding.LOGO_TXT}", branding.logo_txt(cfg)),
         Write(f"{r}/etc/xdg/fastfetch/config.jsonc", branding.fastfetch(cfg)),
+        # zeta-logo and zeta-name: change the logo size or the name later, with the same code
+        Write(f"{r}{rebrand.STATE}", rebrand.state_json(cfg)),
+        *[Copy(str(PKG / f), f"{r}{rebrand.LIB}/zeta_installer/{f}") for f in rebrand.FILES],
+        Write(f"{r}/usr/bin/zeta-logo", rebrand.launcher("logo_main")),
+        Write(f"{r}/usr/bin/zeta-name", rebrand.launcher("name_main")),
+        Cmd(f"chmod 755 {r}/usr/bin/zeta-logo {r}/usr/bin/zeta-name"),
         Write(f"{r}/etc/skel/.config/fastfetch/config.jsonc", branding.fastfetch(cfg)),
         # zsh is the default shell. A ~/.zshrc also keeps zsh from opening its first-run wizard.
         Write(f"{r}/etc/skel/.zshrc", branding.ZSHRC),
