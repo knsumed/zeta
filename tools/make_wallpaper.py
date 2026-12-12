@@ -98,11 +98,13 @@ def scythe(height: int) -> Image.Image:
     return big.resize((big.width // 2, height), Image.LANCZOS)
 
 
-def compose(top_img: Image.Image, name: Image.Image) -> Image.Image:
+def compose(top_img: Image.Image, name: Image.Image, cx: float = 0.5) -> Image.Image:
+    """The picture over the name, as one block centred on cx (a fraction of the width)."""
     top = (H - (top_img.height + GAP + name.height)) // 2
+    x = round(W * cx)
     dark = Image.new("L", (W, H), 0)
-    dark.paste(255, ((W - top_img.width) // 2, top), top_img)
-    dark.paste(255, ((W - name.width) // 2, top + top_img.height + GAP), name)
+    dark.paste(255, (x - top_img.width // 2, top), top_img)
+    dark.paste(255, (x - name.width // 2, top + top_img.height + GAP), name)
     return dark
 
 
@@ -118,7 +120,9 @@ def main():
     name = name_strip()
     OUT.mkdir(parents=True, exist_ok=True)
     save(compose(text_block(ascii_art(silhouette(), ROWS, aspect), mono), name), "wallpaper")
-    save(compose(scythe(round(H * 0.30)), name), "login")
+    # The login and lock screens put the clock, the avatar and the password in the middle:
+    # the scythe stands in the left quarter, clear of them.
+    save(compose(scythe(round(H * 0.30)), name, cx=0.25), "login")
 
 
 if __name__ == "__main__":
