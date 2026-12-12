@@ -133,6 +133,11 @@ def test_kde_gets_the_wallpaper_and_its_own_login_screen():
     cmds = commands(c)
     assert any("enable --force plasmalogin" in x for x in cmds)
     assert any("--exclude=plasma-setup" in x for x in cmds)
+    # the ASCII reaper on the desktop, the scythe on the login screen
+    assert copies["/mnt/zeta/usr/share/backgrounds/zeta/zeta.png"].endswith("wallpaper-light.png")
+    assert copies["/mnt/zeta/usr/share/backgrounds/zeta/login.png"].endswith("login-light.png")
+    assert any("[Greeter][Wallpaper][org.kde.image][General]" in x and "login.png" in x
+               and x.endswith(">> /mnt/zeta/etc/plasmalogin.conf") for x in cmds)
 
 
 def test_console_install_has_no_wallpaper():

@@ -146,7 +146,9 @@ def wallpaper(cfg) -> list:
     r, w, t = ROOT, branding.WALLPAPER_DIR, cfg["theme"]
     acts = [Copy(str(ASSETS / "wallpaper-dark.png"), f"{r}{w}/zeta-dark.png"),
             Copy(str(ASSETS / "wallpaper-light.png"), f"{r}{w}/zeta-light.png"),
-            Copy(str(ASSETS / f"wallpaper-{t}.png"), f"{r}{w}/zeta.png")]
+            Copy(str(ASSETS / f"wallpaper-{t}.png"), f"{r}{w}/zeta.png"),
+            Copy(str(ASSETS / f"login-{t}.png"), f"{r}{w}/login.png")]
+    acts += login_screen(cfg)
     if cfg["desktop"] == "kde":
         kp, lnf = f"{r}/usr/share/wallpapers/Zeta", f"{r}/usr/share/plasma/look-and-feel/{branding.KDE_LNF}"
         acts += [Copy(str(ASSETS / f"wallpaper-{t}.png"), f"{kp}/contents/images/3840x2160.png"),
@@ -158,6 +160,20 @@ def wallpaper(cfg) -> list:
         acts += [Write(f"{r}/usr/share/glib-2.0/schemas/90_zeta.gschema.override", branding.gnome_background_override()),
                  Cmd(f"arch-chroot {r} glib-compile-schemas /usr/share/glib-2.0/schemas")]
     return acts
+
+
+def login_screen(cfg) -> list:
+    """The scythe on the login screen, for the login screens that take a picture from a file."""
+    r, img = ROOT, f"{branding.WALLPAPER_DIR}/login.png"
+    dm = display_manager(cfg)
+    if dm == "plasmalogin":
+        # Plasma Login reads its wallpaper from plasmalogin.conf only (its conf.d is ignored in 6.8).
+        return [Cmd(f"printf '\\n[Greeter][Wallpaper][org.kde.image][General]\\nImage=file://{img}\\n' "
+                    f">> {r}/etc/plasmalogin.conf")]
+    if dm == "lightdm":
+        return [Write(f"{r}/usr/share/lightdm/lightdm-gtk-greeter.conf.d/90-zeta.conf",
+                      f"[greeter]\nbackground={img}\n")]
+    return []
 
 
 def coprs(cfg) -> list:
