@@ -19,6 +19,8 @@ KEYS = ("distro_name", "logo", "theme", "boot_theme")
 SIZES = {"small": "scythe-small", "medium": "scythe-medium", "large": "scythe-large", "none": "name"}
 NAME_RE = r"[\w .-]{1,40}"
 ISSUE_FILES = ("/etc/issue",)
+NAME_USAGE = ("usage: zeta-name NEW NAME\n\nRenames the system: os-release, the logo, the console login,\n"
+              "the GRUB menu and the boot splash.")
 
 
 def state_json(cfg) -> str:
@@ -91,10 +93,13 @@ def name_main(args=None, root=Path("/"), run=None) -> int:
     root = Path(root)
     run = run or (lambda cmd: subprocess.run(cmd).returncode)
     name = " ".join(args).strip()
-    if not args or args[0] in ("-h", "--help") or not re.fullmatch(NAME_RE, name):
-        if args and args[0] not in ("-h", "--help"):
+    if args and args[0] in ("-h", "--help"):
+        print(NAME_USAGE)
+        return 0
+    if not re.fullmatch(NAME_RE, name):
+        if args:
             print(f"zeta-name: invalid name \"{name}\" (letters, digits, spaces, . - _; 40 at most)", file=sys.stderr)
-        print("usage: zeta-name NEW NAME", file=sys.stderr)
+        print(NAME_USAGE, file=sys.stderr)
         return 2
     _as_root("zeta-name", args, root)
     cfg = _load(root)
@@ -113,6 +118,36 @@ def name_main(args=None, root=Path("/"), run=None) -> int:
             print("zeta-name: grub2-mkconfig failed, the boot menu keeps the old name", file=sys.stderr)
     print(f"The system is now called {name}.")
     return 0
+
+
+ZETA_HELP = """\
+usage: zeta COMMAND [ARGS]
+
+Zeta's own commands. Each one also exists on its own, as zeta-COMMAND.
+
+  zeta logo [SIZE]   zeta-logo   Logo size for fastfetch and the console login:
+                                 small, medium, large, none. No SIZE lists them.
+  zeta name NAME     zeta-name   Rename the system (os-release, logo, GRUB, boot splash).
+  zeta --version                 Show the Zeta version.
+  zeta --help                    Show this help.
+
+Changes to the system ask for your password (sudo)."""
+
+
+def zeta_main(args=None, root=Path("/"), run=None) -> int:
+    from . import __version__
+    args = sys.argv[1:] if args is None else args
+    if not args or args[0] in ("-h", "--help", "help"):
+        print(ZETA_HELP)
+        return 0
+    if args[0] in ("-V", "--version", "version"):
+        print(f"Zeta {__version__}")
+        return 0
+    commands = {"logo": logo_main, "name": name_main}
+    if args[0] not in commands:
+        print(f"zeta: unknown command \"{args[0]}\". See zeta --help.", file=sys.stderr)
+        return 2
+    return commands[args[0]](args[1:], root=root, run=run)
 
 
 # the files the installer copies to /usr/lib/zeta/zeta_installer for these commands

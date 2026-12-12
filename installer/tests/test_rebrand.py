@@ -80,3 +80,33 @@ def test_zeta_name_refuses_a_bad_name(system, capsys):
     assert rebrand.name_main([], root=root, run=run) == 2
     assert rebrand.name_main(["bad\"name"], root=root, run=run) == 2
     assert 'NAME="Zeta"' in read(root, "/etc/os-release") and not ran
+
+
+def test_zeta_help_lists_the_commands(system, capsys):
+    root, ran, run = system
+    for args in ([], ["--help"], ["-h"], ["help"]):
+        assert rebrand.zeta_main(args, root=root, run=run) == 0
+        out = capsys.readouterr().out
+        assert "zeta-logo" in out and "zeta-name" in out and "--version" in out
+    assert rebrand.zeta_main(["--version"], root=root, run=run) == 0
+    assert capsys.readouterr().out.strip() == "Zeta 0.1.0"
+    assert rebrand.zeta_main(["frobnicate"], root=root, run=run) == 2
+
+
+def test_zeta_dispatches_to_the_commands(system, capsys):
+    root, ran, run = system
+    assert rebrand.zeta_main(["logo", "small"], root=root, run=run) == 0
+    assert json.loads(read(root, rebrand.STATE))["logo"] == "scythe-small"
+    assert rebrand.zeta_main(["name", "Nova"], root=root, run=run) == 0
+    assert 'NAME="Nova"' in read(root, "/etc/os-release")
+    assert rebrand.zeta_main(["name", "--help"], root=root, run=run) == 0
+    assert "usage: zeta-name" in capsys.readouterr().out
+
+
+def test_install_ships_the_zeta_command():
+    cfg = dict(DEFAULTS, disk="/dev/vda", username="ana", password="x")
+    plan = install.plan(cfg, "45")
+    writes = {a.path: a.content for s in plan for a in s.actions if isinstance(a, install.Write)}
+    assert "zeta_main" in writes["/mnt/zeta/usr/bin/zeta"]
+    assert any("chmod 755" in a.sh and "/mnt/zeta/usr/bin/zeta " in a.sh + " "
+               for s in plan for a in s.actions if isinstance(a, install.Cmd))

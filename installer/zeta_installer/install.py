@@ -261,7 +261,8 @@ def plan(cfg, releasever: Optional[str] = None) -> list:
         *[Copy(str(PKG / f), f"{r}{rebrand.LIB}/zeta_installer/{f}") for f in rebrand.FILES],
         Write(f"{r}/usr/bin/zeta-logo", rebrand.launcher("logo_main")),
         Write(f"{r}/usr/bin/zeta-name", rebrand.launcher("name_main")),
-        Cmd(f"chmod 755 {r}/usr/bin/zeta-logo {r}/usr/bin/zeta-name"),
+        Write(f"{r}/usr/bin/zeta", rebrand.launcher("zeta_main")),
+        Cmd(f"chmod 755 {r}/usr/bin/zeta-logo {r}/usr/bin/zeta-name {r}/usr/bin/zeta"),
         Write(f"{r}/etc/skel/.config/fastfetch/config.jsonc", branding.fastfetch(cfg)),
         # zsh is the default shell. A ~/.zshrc also keeps zsh from opening its first-run wizard.
         Write(f"{r}/etc/skel/.zshrc", branding.ZSHRC),
