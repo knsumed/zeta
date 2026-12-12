@@ -188,7 +188,7 @@ def plan(cfg, releasever: Optional[str] = None) -> list:
     steps.append(Step("Mounting", mount))
 
     # --- base system --------------------------------------------------------
-    base = ["@core", "dnf5-plugins", "NetworkManager", "sudo", "fastfetch", "plymouth", "efibootmgr"]
+    base = ["@core", "dnf5-plugins", "NetworkManager", "sudo", "zsh", "fastfetch", "plymouth", "efibootmgr"]
     base += ["grub2-efi-x64", "grub2-tools", "grub2-common", "shim-x64"] if grub else ["systemd-boot", "sdubby"]
     if btrfs:
         base.append("btrfs-progs")
@@ -211,6 +211,10 @@ def plan(cfg, releasever: Optional[str] = None) -> list:
         Write(f"{r}{branding.LOGO_TXT}", branding.logo_txt(cfg)),
         Write(f"{r}/etc/xdg/fastfetch/config.jsonc", branding.fastfetch(cfg)),
         Write(f"{r}/etc/skel/.config/fastfetch/config.jsonc", branding.fastfetch(cfg)),
+        # zsh is the default shell. A ~/.zshrc also keeps zsh from opening its first-run wizard.
+        Write(f"{r}/etc/skel/.zshrc", branding.ZSHRC),
+        Write(f"{r}/root/.zshrc", branding.ZSHRC),
+        Cmd(f"sed -i 's|^SHELL=.*|SHELL=/bin/zsh|' {r}/etc/default/useradd"),
         Write(f"{r}/etc/hostname", cfg["hostname"] + "\n"),
         Write(f"{r}/etc/locale.conf", f"LANG={cfg['language']}\n"),
         Write(f"{r}/etc/vconsole.conf", f"KEYMAP={cfg['keymap']}\n"),
@@ -277,7 +281,8 @@ def plan(cfg, releasever: Optional[str] = None) -> list:
     # --- accounts -----------------------------------------------------------
     user, mode = cfg["username"], cfg["root_mode"]
     groups = "" if mode == "root" else "-G wheel "
-    acc = [Cmd(f"{ch} useradd -m {groups}{q(user)}"),
+    acc = [Cmd(f"{ch} useradd -m -s /bin/zsh {groups}{q(user)}"),
+           Cmd(f"{ch} usermod -s /bin/zsh root"),
            Cmd(f"{ch} chpasswd", stdin=f"{user}:{cfg['password']}\n")]
     acc.append(Cmd(f"{ch} passwd -l root") if mode == "sudo"
                else Cmd(f"{ch} chpasswd", stdin=f"root:{cfg['password']}\n"))

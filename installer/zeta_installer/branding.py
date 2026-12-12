@@ -35,6 +35,19 @@ def os_release(cfg, releasever: str) -> str:
     )
 
 
+ZSHRC = """\
+# zsh, the default shell on Zeta. A short start: change anything.
+HISTFILE=~/.zsh_history
+HISTSIZE=10000
+SAVEHIST=10000
+setopt hist_ignore_dups share_history interactive_comments autocd
+bindkey -e
+autoload -Uz compinit && compinit
+zstyle ':completion:*' menu select
+PROMPT='%n@%m %~ %# '
+"""
+
+
 def issue(cfg) -> str:
     return logo.render(cfg["logo"], cfg["distro_name"]) + "\n\n\\n (\\l)\n\n"
 

@@ -111,3 +111,11 @@ def test_logo_reaches_the_installed_system():
              if isinstance(a, install.Write)}
     assert files["/mnt/zeta/usr/share/zeta/logo.txt"].rstrip("\n") == logo.render("scythe-small", "Zeta")
     assert logo.render("scythe-small", "Zeta") in files["/mnt/zeta/etc/issue"]
+
+
+def test_zsh_is_the_default_shell():
+    cmds = commands(cfg())
+    assert any("install @core" in x and " zsh " in x for x in cmds)
+    assert any("useradd -m -s /bin/zsh" in x for x in cmds)
+    assert any("usermod -s /bin/zsh root" in x for x in cmds)
+    assert any("SHELL=/bin/zsh" in x and "/etc/default/useradd" in x for x in cmds)
