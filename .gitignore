@@ -2,3 +2,8 @@ out/
 __pycache__/
 .pytest_cache/
 *.egg-info/
+
+# private signing keys never enter the repository
+*.key
+*.asc
+.superpowers/

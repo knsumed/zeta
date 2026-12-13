@@ -10,7 +10,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from . import branding, install, rebrand
+from . import branding, gpu, install, kernel_repo, rebrand, versionlock
 from .config import DESKTOPS, DISPLAY_MANAGERS, GRAPHICAL_BASE, KERNELS, THEMES, X11_BASE
 
 DM_LINK = "etc/systemd/system/display-manager.service"
@@ -83,8 +83,11 @@ def update_main(args, root=Path("/"), sh=None) -> int:
                            "--print-number --description 'zeta update'")
         pre = out.strip() if code == 0 and out.strip().isdigit() else None
         print(f"Snapshot {pre} taken before the update." if pre else "zeta update: no snapshot (snapper failed)")
+    versionlock.hold(root, sh, force=True, verbose=True)
     code = sh.run(f"dnf upgrade --refresh{yes}")
     failed = ["packages (dnf)"] if code else []
+    if code == 0 and rebrand._load(root).get("kernel") == "zeta" and _nvidia_catch_up(root, sh, yes):
+        failed.append("NVIDIA driver")
     if sh.has("flatpak") and sh.run(f"flatpak update{' -y --noninteractive' if yes else ''}"):
         failed.append("Flatpak apps")
     if sh.has("fwupdmgr"):
@@ -292,8 +295,11 @@ usage: zeta kernel [list]
        zeta kernel NAME [-y] [--force]
 
 Installs a kernel and boots it by default. The current kernel stays installed: pick it
-in the boot menu if the new one does not start. COPR kernels are not signed for Secure
-Boot; --force installs one anyway."""
+in the boot menu if the new one does not start.
+  zeta     the CachyOS kernel built and signed for Zeta (x86-64-v3 CPUs). Under Secure Boot,
+           its key is enrolled first: confirm it in MokManager at the next restart.
+COPR kernels (lts, cachyos, xanmod) are not signed for Secure Boot; --force installs one
+anyway."""
 
 
 def _family(pkg_name: str) -> str:
@@ -325,12 +331,14 @@ def kernel_main(args, root=Path("/"), sh=None) -> int:
     root, sh = Path(root), sh or Shell()
     words = [a for a in args if not a.startswith("-")]
     flags = [a for a in args if a.startswith("-")]
-    if any(f not in ("-y", "--yes", "--force", "-h", "--help") for f in flags):
+    if any(f not in ("-y", "--yes", "--force", "-h", "--help", "--activate") for f in flags):
         print(KERNEL_USAGE, file=sys.stderr)
         return 2
     if "-h" in flags or "--help" in flags:
         print(KERNEL_USAGE)
         return 0
+    if "--activate" in flags:
+        return activate(root, sh)
     if not words or words[0] == "list":
         cur = current_kernel(sh)
         print("Kernels (* boots by default):")
@@ -341,22 +349,147 @@ def kernel_main(args, root=Path("/"), sh=None) -> int:
     if name not in KERNELS or len(words) > 1:
         return _err("kernel", f"unknown kernel \"{' '.join(words)}\". zeta kernel list shows them.")
     rebrand._as_root("zeta", ["kernel", *args], root)
-    label, pkgs, copr = KERNELS[name]
+    label, pkgs, source = KERNELS[name]
+    yes = " -y" if {"-y", "--yes"} & set(flags) else ""
+    if source == "zeta":
+        return _zeta_kernel(root, sh, yes)
+    copr = source
     if copr and "--force" not in flags and "enabled" in sh.out("mokutil --sb-state")[1]:
         print(f"zeta kernel: Secure Boot is on and {label.split(' (')[0]} is not signed for it: it would not boot.\n"
               "Turn Secure Boot off in the firmware settings first, or add --force.", file=sys.stderr)
         return 1
     if copr and sh.run(f"dnf -y copr enable {copr}"):
         return _err("kernel", f"could not enable the COPR {copr}")
-    yes = " -y" if {"-y", "--yes"} & set(flags) else ""
-    code = sh.run(f"dnf install{yes} {' '.join(pkgs)}")
-    if code:
-        return code
+    nv = _nvidia_packages(root, name, sh)
+    # Not kernel-zeta any more: its holds go before dnf runs, or the newest akmod-nvidia cannot be
+    # resolved against a driver held at kernel-zeta's version. The state names the new kernel first,
+    # so the `zeta hold` dnf runs before the transaction keeps them released.
+    cfg = rebrand._load(root)
+    before = cfg.get("kernel")
+    cfg["kernel"] = name
+    _save(root, cfg)
+    versionlock.release(root)
+    code = 1
+    try:
+        code = sh.run(f"dnf install{yes}{' --allowerasing' if nv else ''} {' '.join(pkgs + nv)}")
+        pw = None
+        if code == 0 and any(p.startswith("akmod-") for p in pkgs + nv) and _secure_boot(sh):
+            # the akmod signs its module with the akmods key: not enrolled, lockdown refuses it
+            code, pw = _akmods_key_request(sh)
+        if code == 0:
+            code = _boot_by_default(root, sh, name)
+        if code == 0 and pw:
+            print(MOK_STEPS.format(what="the key that signs the NVIDIA driver (akmods)", pw=pw) +
+                  "The NVIDIA driver loads once the key is enrolled.")
+        if code == 0 and nv:
+            _drop_other_module(sh, yes, name)      # only once the new kernel is the default
+        if code == 0:
+            _nvidia_installed(root)                # kernel-zeta's deferred driver: no longer wanted
+    finally:
+        if code:
+            # back as it was: the previous kernel, and its holds if it was kernel-zeta
+            cfg = rebrand._load(root)
+            cfg["kernel"] = before
+            _save(root, cfg)
+            versionlock.hold(root, sh, force=True, verbose=True)
+    return code
+
+
+MOK_STEPS = ("Secure Boot needs {what} first: restart, and on the blue\n"
+             "MokManager screen choose Enroll MOK, Continue, Yes, then type this password: {pw}\n")
+
+
+def _akmods_key_request(sh) -> tuple:
+    """(exit code, MOK password) after queueing the akmods key (and DKMS's) for enrolment, as the
+    installer does; (0, None) when it is enrolled already. A request already waiting is replaced:
+    mokutil skips keys it already has and would keep the earlier password."""
+    test = sh.out(f"mokutil --test-key {kernel_repo.AKMODS_CERT}")[1]
+    if "already enrolled" in test:
+        return 0, None
+    pw = kernel_repo.mok_password()
+    acts = install.mok_request({"mok_password": pw}, "", zeta=False)
+    if "enrollment request" in test:
+        acts = [install.Cmd("mokutil --revoke-import", may_fail=True)] + acts
+    return _apply(acts, sh), pw
+
+
+def _nvidia_packages(root, kernel, sh) -> list:
+    """The NVIDIA driver and module for this kernel; nothing without a GPU they support, without
+    RPM Fusion, or when RPM Fusion no longer has the driver version kernel-zeta's module is built for."""
+    ids = gpu.nvidia_ids(root / gpu.SYSFS.relative_to("/"))
+    if ids is None:
+        print("zeta kernel: could not read the PCI devices, the NVIDIA driver was not checked.", file=sys.stderr)
+    family = gpu.nvidia(ids)
+    pkgs = gpu.nvidia_packages(family, kernel)
+    if pkgs and sh.out("rpm -q rpmfusion-nonfree-release")[0] != 0:
+        print("zeta: RPM Fusion is not enabled, so the NVIDIA driver is not installed (nouveau stays). "
+              f"Enable RPM Fusion, then run zeta kernel {kernel} again.")
+        return []
+    if kernel == "zeta" and family:
+        pinned = versionlock.pin(pkgs, family, versionlock.published(root, sh))
+        specs = [p for p in pinned if p not in pkgs]
+        if specs:
+            code, out = sh.out(versionlock.repoquery(specs))
+            if code or not versionlock.available(specs, out):
+                version = specs[0].rsplit("-", 1)[1]
+                print(f"zeta: RPM Fusion no longer has NVIDIA driver {version}, the version the Zeta kernel's module "
+                      "is built for: no NVIDIA driver for now. zeta update installs it once Zeta's kernel modules "
+                      "catch up.")
+                rebrand._write(root, install.NVIDIA_DEFERRED, family + "\n")
+                return []
+        pkgs = pinned
+    return pkgs
+
+
+def _nvidia_catch_up(root, sh, yes) -> int:
+    """On kernel-zeta, a driver the install or zeta kernel zeta left for later because RPM Fusion
+    did not have the version its module is built for (NVIDIA_DEFERRED): install it once it is there.
+    Nothing else: a driver the user removed, or RPM Fusion enabled later, is left alone."""
+    marker = root / install.NVIDIA_DEFERRED.lstrip("/")
+    if not marker.exists():
+        return 0
+    family = marker.read_text().strip()
+    if family not in ("open", "580xx") or sh.out(f"rpm -q kernel-zeta-nvidia-{family}")[0] == 0:
+        _nvidia_installed(root)
+        return 0
+    nv = _nvidia_packages(root, "zeta", sh)
+    if not nv:
+        return 0
+    code = sh.run(f"dnf install{yes} --allowerasing {' '.join(nv)}")
+    if code == 0:
+        _nvidia_installed(root)
+        _drop_other_module(sh, yes, "zeta")
+        versionlock.hold(root, sh, force=True)
+    return code
+
+
+def _nvidia_installed(root):
+    """The deferred driver is in (or no longer wanted): zeta update stops looking for it."""
+    (root / install.NVIDIA_DEFERRED.lstrip("/")).unlink(missing_ok=True)
+
+
+def _drop_other_module(sh, yes, kernel):
+    """Once the new module is in, remove the other kernel's family (they conflict)."""
+    other = ["akmod-nvidia", "akmod-nvidia-580xx"] if kernel == "zeta" else \
+        ["kernel-zeta-nvidia-open", "kernel-zeta-nvidia-580xx"]
+    old = [p for p in other if sh.out(f"rpm -q {p}")[0] == 0]
+    if old:
+        sh.run(f"dnf remove{yes} {' '.join(old)}")
+
+
+def _boot_by_default(root, sh, name) -> int:
+    label, pkgs, _source = KERNELS[name]
     kver = _new_kver(root, sh, pkgs)
     if not kver:
         return _err("kernel", f"{pkgs[0]} is installed but no kernel of it was found in /boot")
+    core = f"{pkgs[0]}-core"
+    package = core if sh.out(f"rpm -q {core}")[0] == 0 else pkgs[0]
+    # only akmods pulls grubby in: a system installed without Secure Boot may not have it
+    if not sh.has("grubby") and sh.run("dnf install -y grubby"):
+        return _err("kernel", "could not install grubby, which sets the default boot entry")
     if sh.run(f"grubby --set-default /boot/vmlinuz-{kver}"):
         return _err("kernel", "could not make it the default boot entry")
+    _default_kernel_package(root, package)
     cfg = rebrand._load(root)
     cfg["kernel"] = name
     _save(root, cfg)
@@ -365,4 +498,85 @@ def kernel_main(args, root=Path("/"), sh=None) -> int:
     return 0
 
 
-COMMANDS = {"update": update_main, "desktop": desktop_main, "theme": theme_main, "kernel": kernel_main}
+SYSCONFIG_KERNEL = install.SYSCONFIG_KERNEL
+
+
+def _default_kernel_package(root, package):
+    """Kernel updates of this package keep the default entry; others are added below it."""
+    path = root / SYSCONFIG_KERNEL.lstrip("/")
+    lines = path.read_text().splitlines() if path.exists() else ["UPDATEDEFAULT=yes"]
+    lines = [l for l in lines if not l.startswith("DEFAULTKERNEL=")] + [f"DEFAULTKERNEL={package}"]
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("\n".join(lines) + "\n")
+
+
+def _secure_boot(sh) -> bool:
+    return kernel_repo.secure_boot_on(sh.out("mokutil --sb-state")[1])
+
+
+def _zeta_key_enrolled(sh) -> bool:
+    return "already enrolled" in sh.out(f"mokutil --test-key {kernel_repo.SB_CERT_PATH}")[1]
+
+
+def _zeta_kernel(root, sh, yes) -> int:
+    if not kernel_repo.published():
+        print("zeta kernel: the Zeta kernel is not published yet.", file=sys.stderr)
+        return 1
+    if not kernel_repo.x86_64_v3(sh.out(f"{kernel_repo.LDSO} --help")[1]):
+        print("zeta kernel: this CPU cannot run the Zeta kernel (it needs x86-64-v3: AVX2, 2013 or later).",
+              file=sys.stderr)
+        return 1
+    if not (root / "etc/default/grub").exists():
+        print("zeta kernel: the Zeta kernel needs the GRUB bootloader.", file=sys.stderr)
+        return 1
+    r = _r(root)
+    code = _apply(install.zeta_kernel_repo(r), sh)
+    nv = _nvidia_packages(root, "zeta", sh)          # decided before any key is queued for enrolment
+    waiting = _secure_boot(sh) and not _zeta_key_enrolled(sh)
+    if waiting:
+        # the akmods and DKMS keys go in the same request, so NVIDIA and ZFS load once it is confirmed
+        pw = kernel_repo.mok_password()
+        code = code or sh.run(f"dnf install{yes} akmods dkms") or \
+            _apply(install.mok_request({"mok_password": pw}, ""), sh)
+    code = code or sh.run(f"dnf install{yes}{' --allowerasing' if nv else ''} {' '.join(KERNELS['zeta'][1] + nv)}")
+    if code:
+        return code
+    if nv:
+        _nvidia_installed(root)
+        _drop_other_module(sh, yes, "zeta")
+    if not waiting:
+        code = _boot_by_default(root, sh, "zeta")
+        if code == 0:
+            versionlock.hold(root, sh, force=True, verbose=True)
+        return code
+    # the Fedora kernel keeps booting until the key is enrolled; then the unit switches
+    rebrand._write(root, f"/etc/systemd/system/{kernel_repo.SERVICE}", kernel_repo.service())
+    flag = root / kernel_repo.DONE_FLAG.lstrip("/")
+    if flag.exists():
+        flag.unlink()
+    sh.run(f"systemctl enable {kernel_repo.SERVICE}")
+    cfg = rebrand._load(root)
+    cfg["kernel"] = "zeta"          # its modules are in: the driver is held at their version from now on
+    _save(root, cfg)
+    versionlock.hold(root, sh, force=True, verbose=True)
+    print("The Zeta kernel is installed. " + MOK_STEPS.format(what="its key", pw=pw) +
+          "The Zeta kernel boots by default from the restart after that.")
+    return 0
+
+
+def activate(root: Path, sh) -> int:
+    """Run at boot by zeta-kernel-default.service: make kernel-zeta the default once it can boot."""
+    flag = root / kernel_repo.DONE_FLAG.lstrip("/")
+    if flag.exists() or sh.out("rpm -q kernel-zeta-core")[0] != 0:
+        return 0
+    if _secure_boot(sh) and not _zeta_key_enrolled(sh):
+        print("zeta kernel: the Zeta key is not enrolled yet; the Fedora kernel stays the default.")
+        return 0
+    code = _boot_by_default(root, sh, "zeta")
+    if code == 0:
+        flag.parent.mkdir(parents=True, exist_ok=True)
+        flag.touch()
+    return code
+
+
+COMMANDS = {"hold": versionlock.hold_main, "update": update_main, "desktop": desktop_main, "theme": theme_main, "kernel": kernel_main}

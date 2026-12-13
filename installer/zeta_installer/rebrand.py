@@ -7,6 +7,7 @@ import json
 import os
 import re
 import subprocess
+import tempfile
 import sys
 from pathlib import Path
 
@@ -67,7 +68,23 @@ def refresh_main(args=None, root=Path("/"), run=None, fedora=_rpm_fedora) -> int
 def _write(root: Path, path: str, content: str):
     p = root / path.lstrip("/")
     p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text(content)
+    fd, tmp = tempfile.mkstemp(dir=p.parent, prefix=f".{p.name}.")      # atomic: readers never see half a file
+    try:
+        with os.fdopen(fd, "w") as f:
+            f.write(content)
+            f.flush()
+            os.fsync(f.fileno())
+        if p.exists():
+            os.chmod(tmp, p.stat().st_mode & 0o7777)
+        else:
+            os.chmod(tmp, 0o644)
+        os.replace(tmp, p)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
 
 
 def _exists(root: Path, path: str) -> bool:
@@ -119,9 +136,11 @@ Zeta's own commands. zeta COMMAND --help tells more about one.
   zeta desktop remove NAME     Remove it; without a desktop, boot to the console.
   zeta theme [dark|light]      White on black or black on white, everywhere.
   zeta kernel [list]           List the kernels, * for the one that boots.
-  zeta kernel NAME [--force]   Install fedora, lts, cachyos or xanmod and boot it.
+  zeta kernel NAME [--force]   Install zeta, fedora, lts, cachyos or xanmod and boot it.
   zeta logo [SIZE]             Logo size for fastfetch and the console login:
                                small, medium, large, none (also zeta-logo).
+  zeta hold                    Keep the NVIDIA and ZFS packages at the versions of
+                               kernel-zeta's modules (dnf runs it by itself).
   zeta refresh                 Put Zeta's name and logo back after a system update
                                (dnf runs it by itself).
   zeta --version               Show the Zeta version.
@@ -153,6 +172,7 @@ def zeta_main(args=None, root=Path("/"), run=None, fedora=_rpm_fedora, sh=None) 
 
 # the files the installer copies to /usr/lib/zeta/zeta_installer for these commands
 FILES = ["__init__.py", "branding.py", "config.py", "install.py", "lists.py", "logo.py", "rebrand.py", "tools.py",
+         "kernel_repo.py", "versionlock.py", "gpu.py", "nvidia-open-pciids.txt", "nvidia-noopen-pciids.txt",
          "art/scythe-small.txt", "art/scythe-medium.txt", "art/scythe-large.txt",
          *[f"assets/{n}-{t}.png" for n in ("wallpaper", "login", "logo", "logo-small", "pixel") for t in ("dark", "light")]]
 LIB = "/usr/lib/zeta"

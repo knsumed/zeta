@@ -1,0 +1,231 @@
+# kernel-zeta: follow CachyOS, build, sign, verify, test, publish.
+# See docs/superpowers/specs/2026-12-12-kernel-zeta-design.md. Nothing is published unless every
+# gate passed; a held release is retried on each later run.
+name: kernel-zeta
+
+on:
+  schedule:
+    - cron: "17 */6 * * *"
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ["kernel/**", ".github/workflows/kernel.yml"]
+
+concurrency:
+  group: kernel-zeta
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  watch:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      build: ${{ steps.decide.outputs.build }}
+      tag: ${{ steps.decide.outputs.tag }}
+      releases: ${{ steps.decide.outputs.releases }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - name: Follow CachyOS
+        id: decide
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # the NVIDIA and ZFS versions RPM Fusion and OpenZFS ship for the newest Fedora release:
+          # the modules are built at those versions
+          newest=$(sort -n kernel/releases | tail -1)
+          modules=$(docker run --rm -v "$PWD:/w:ro" -w /w registry.fedoraproject.org/fedora:$newest \
+            bash kernel/userspace-versions.sh "$newest" | tail -1)
+          echo "userspace: $modules"
+          # bump.py compares a hash of the kernel inputs with the one recorded in the spec, so a
+          # change is caught whatever the event and however many commits it spans
+          result=$(python3 kernel/bump.py kernel/kernel-zeta.spec --tags-from-git --modules "$modules")
+          echo "$result"
+          if [ "${result%% *}" = changed ]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git commit -qam "kernel-zeta ${result#changed }"
+            for try in 1 2 3; do
+              git pull --rebase origin main && git push origin HEAD:main && break
+              sleep $((try * 10))
+            done
+          fi
+          ver=$(sed -n 's/^%define _basekver //p' kernel/kernel-zeta.spec).$(sed -n 's/^%define _stablekver //p' kernel/kernel-zeta.spec)
+          rel=$(sed -n 's/^%define _cachyos_release //p' kernel/kernel-zeta.spec).$(sed -n 's/^%define _zeta_build //p' kernel/kernel-zeta.spec)
+          tag="kernel-$ver-$rel.zeta"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "releases=$(python3 -c 'import json; print(json.dumps(open("kernel/releases").read().split()))')" >> "$GITHUB_OUTPUT"
+          # build unless this version is fully published; a draft is a publication that failed halfway
+          draft=$(gh release view "$tag" --json isDraft --jq .isDraft 2>/dev/null || echo missing)
+          if [ "$draft" = false ]; then echo "build=false" >> "$GITHUB_OUTPUT"
+          else echo "build=true" >> "$GITHUB_OUTPUT"; fi
+
+  build:
+    needs: watch
+    if: needs.watch.outputs.build == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    strategy:
+      matrix:
+        rel: ${{ fromJSON(needs.watch.outputs.releases) }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          docker system prune -af >/dev/null
+          df -h /
+      - name: Keys to files
+        env:
+          SB_KEY: ${{ secrets.ZETA_SB_KEY }}
+          SB_CERT: ${{ secrets.ZETA_SB_CERT }}
+          GPG_KEY: ${{ secrets.ZETA_GPG_KEY }}
+        run: |
+          umask 077
+          mkdir -p "$RUNNER_TEMP/keys"
+          printf '%s\n' "$SB_KEY" > "$RUNNER_TEMP/keys/sb.key"
+          printf '%s\n' "$SB_CERT" > "$RUNNER_TEMP/keys/sb.crt"
+          printf '%s\n' "$GPG_KEY" > "$RUNNER_TEMP/keys/rpm.asc"
+          test -s "$RUNNER_TEMP/keys/sb.key" && test -s "$RUNNER_TEMP/keys/rpm.asc"
+      - name: Build, sign the kernel image and the RPMs
+        run: |
+          docker run --rm -v "$PWD:/src:ro" -v "$RUNNER_TEMP/keys:/keys:ro" -v "$RUNNER_TEMP/out:/out" \
+            registry.fedoraproject.org/fedora:${{ matrix.rel }} bash -c '
+              set -euo pipefail
+              dnf -y -q install rpmdevtools rpm-build rpm-sign sbsigntools dnf-plugins-core gnupg2 >/dev/null
+              T=/root/rpmbuild; mkdir -p $T/SOURCES $T/SPECS
+              cp /src/kernel/kernel-zeta.spec $T/SPECS/
+              cp /src/kernel/zeta.config /src/kernel/logo/*.ppm /src/kernel/patches/*.patch $T/SOURCES/
+              cd $T/SPECS
+              spectool -g -R kernel-zeta.spec
+              dnf -y -q builddep kernel-zeta.spec >/dev/null
+              rpmbuild -bb --define "_sb_key /keys/sb.key" --define "_sb_cert /keys/sb.crt" kernel-zeta.spec > /out/build.log 2>&1 \
+                || { tail -100 /out/build.log; exit 1; }
+              gpg --batch --quiet --import /keys/rpm.asc
+              rpmsign --define "_gpg_name Zeta kernel" --addsign $T/RPMS/x86_64/*.rpm
+              mkdir -p /out/rpms && cp $T/RPMS/x86_64/*.rpm /out/rpms/'
+          rm -rf "$RUNNER_TEMP/keys"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rpms-${{ matrix.rel }}
+          path: ${{ runner.temp }}/out/rpms/
+          retention-days: 7
+
+  verify:
+    needs: [watch, build]
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        rel: ${{ fromJSON(needs.watch.outputs.releases) }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - uses: actions/download-artifact@v4
+        with:
+          name: rpms-${{ matrix.rel }}
+          path: rpms
+      - name: Secure Boot signature, RPM signatures, kernel options
+        run: |
+          docker run --rm -v "$PWD:/w" -w /w registry.fedoraproject.org/fedora:${{ matrix.rel }} bash -c '
+            set -euo pipefail
+            dnf -y -q install sbsigntools cpio openssl >/dev/null
+            rpm --import installer/zeta_installer/keys/RPM-GPG-KEY-zeta
+            rpm -K rpms/*.rpm | tee /dev/stderr | grep -v "digests signatures OK" && exit 1
+            core=$(ls rpms/*-core-[0-9]*.rpm | grep -v modules-core)
+            mkdir x && cd x && rpm2cpio ../$core | cpio -id --quiet && cd ..
+            openssl x509 -inform der -in installer/zeta_installer/keys/zeta-secureboot.der -out sb.crt
+            sbverify --cert sb.crt x/lib/modules/*/vmlinuz
+            bash kernel/check-config.sh x/lib/modules/*/config'
+
+  boot:
+    needs: [watch, build]
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        rel: ${{ fromJSON(needs.watch.outputs.releases) }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - uses: actions/download-artifact@v4
+        with:
+          name: rpms-${{ matrix.rel }}
+          path: rpms
+      - name: Let containers use KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+      - name: Boot it in QEMU
+        run: |
+          docker run --rm --device /dev/kvm -v "$PWD:/w" -w /w registry.fedoraproject.org/fedora:${{ matrix.rel }} bash -c '
+            dnf -y -q install dracut e2fsprogs qemu-system-x86-core kmod cpio >/dev/null
+            bash kernel/boot-test.sh rpms ${{ matrix.rel }}'
+
+  publish:
+    needs: [watch, build, verify, boot]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ needs.watch.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: rpms-*
+          path: rpms
+      - name: Version gate
+        # the NVIDIA and ZFS modules must match the userspace packages users install today; a
+        # mismatch holds the publication, retried on the next run (bump.py follows the new version)
+        run: |
+          for d in rpms/rpms-*; do
+            rel=${d#rpms/rpms-}
+            docker run --rm -v "$PWD:/w:ro" -w /w registry.fedoraproject.org/fedora:$rel bash -c "
+              set -euo pipefail
+              versions=\$(bash kernel/userspace-versions.sh $rel | tail -1)
+              echo \"userspace fc$rel: \$versions\"
+              bash kernel/version-gate.sh $d \"\$versions\""
+          done
+      - name: Draft GitHub Release with the RPMs
+        run: |
+          # a draft left by a run that failed halfway is replaced
+          if gh release view "$TAG" >/dev/null 2>&1; then gh release delete "$TAG" --yes; fi
+          gh release create "$TAG" rpms/*/*.rpm --draft --title "$TAG" \
+            --notes "kernel-zeta, built from the CachyOS kernel. Install with zeta kernel zeta."
+      - uses: actions/checkout@v4
+        with:
+          ref: gh-pages
+          path: pages
+      - name: Repository metadata on GitHub Pages
+        run: |
+          for d in rpms/rpms-*; do
+            rel=${d#rpms/rpms-}
+            docker run --rm -v "$PWD:/w" -w /w registry.fedoraproject.org/fedora:$rel bash -c \
+              "dnf -y -q install createrepo_c python3 >/dev/null && bash kernel/publish.sh $d $rel $TAG pages"
+          done
+          sudo chown -R "$(id -u)" pages
+          cd pages
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add repo
+          git diff --cached --quiet || git commit -qm "kernel-zeta repository: $TAG"
+          git push origin HEAD:gh-pages
+      - name: Publish the release
+        # last, so a failure above leaves a draft and the next run builds this version again
+        run: gh release edit "$TAG" --draft=false
+      - name: Keep the 3 newest kernel releases
+        run: |
+          gh release list --limit 100 --json tagName,createdAt \
+            --jq '[.[] | select(.tagName | startswith("kernel-"))] | sort_by(.createdAt) | reverse | .[3:] | .[].tagName' |
+          while read -r old; do gh release delete "$old" --yes --cleanup-tag; done

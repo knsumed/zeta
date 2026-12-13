@@ -56,12 +56,14 @@
     <table>
       <thead><tr><th>Kernel</th><th>Source</th><th>Secure Boot</th></tr></thead>
       <tbody>
+        <tr><td>Zeta (CachyOS, x86-64-v3)</td><td>Zeta repository (not published yet)</td><td>Yes, after one MokManager confirmation</td></tr>
         <tr><td>Fedora</td><td>Fedora repositories</td><td>Yes</td></tr>
         <tr><td>LTS 6.18</td><td>COPR</td><td>No</td></tr>
         <tr><td>CachyOS</td><td>COPR</td><td>No</td></tr>
         <tr><td>Xanmod edge</td><td>COPR</td><td>No</td></tr>
       </tbody>
     </table>
+    <div class="text"><p>The Zeta kernel comes with its NVIDIA modules (open, and 580xx for older GPUs) and its OpenZFS modules, built with it and signed with its build key: they load under Secure Boot with no key of their own. With an NVIDIA GPU and RPM Fusion, the installer adds the matching driver, and dnf keeps it at the version the module was built for. Under Secure Boot, the first boot asks once, in MokManager, to enrol the Zeta key, as Fedora does for akmods.</p></div>
     <a class="next" href="build.html"><span class="mono">Next</span><span>Build the ISO &rarr;</span></a>
   </div>
 </main>

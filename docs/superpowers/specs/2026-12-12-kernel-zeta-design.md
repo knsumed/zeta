@@ -1,5 +1,8 @@
 # kernel-zeta: design
 
+> Secure Boot (MOK), NVIDIA/ZFS and the default-kernel rule are superseded by
+> `2026-12-13-secure-boot-fortnite-design.md`.
+
 Date: 2026-12-12. Status: approach and open questions settled with the owner; awaiting approval of this document.
 
 ## Intent

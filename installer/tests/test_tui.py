@@ -138,3 +138,37 @@ def test_long_lists_are_complete_and_filtered_by_typing():
             await pilot.pause()
             assert app.cfg["language"] == "fr_BE.UTF-8"
     run(go())
+
+
+def test_the_installer_detects_what_the_zeta_kernel_needs(monkeypatch):
+    from zeta_installer import kernel_repo
+    monkeypatch.setattr(kernel_repo, "published", lambda: True)
+    monkeypatch.setattr(kernel_repo, "ldso_help", lambda: "  x86-64-v3 (supported, searched)\n")
+    monkeypatch.setattr(kernel_repo, "live_secure_boot", lambda: True)
+    app = Zeta()
+    assert app.cfg["kernel"] == "zeta" and app.cfg["cpu_v3"] is True and app.cfg["secure_boot"] is True
+    assert len(app.cfg["mok_password"]) == 8
+    monkeypatch.setattr(kernel_repo, "ldso_help", lambda: "  x86-64-v2 (supported, searched)\n")
+    assert Zeta().cfg["kernel"] == "fedora"
+
+
+def test_the_last_screen_shows_the_mok_password():
+    from zeta_installer.app import mok_notice
+    cfg = {"kernel": "zeta", "secure_boot": True, "mok_password": "48151623"}
+    text = mok_notice(cfg)
+    assert "48151623" in text and "Enroll MOK" in text
+    assert mok_notice(dict(cfg, secure_boot=False)) == ""
+    assert mok_notice(dict(cfg, kernel="fedora")) == ""
+
+
+def test_the_installer_detects_the_nvidia_gpu(monkeypatch):
+    from zeta_installer import gpu
+    monkeypatch.setattr(gpu, "nvidia_ids", lambda *a: ["2684"])
+    assert Zeta().cfg["nvidia"] == "open"
+    monkeypatch.setattr(gpu, "nvidia_ids", lambda *a: ["1180"])
+    c = Zeta().cfg
+    assert c["nvidia"] is None and c["nvidia_seen"]
+    monkeypatch.setattr(gpu, "nvidia_ids", lambda *a: [])
+    assert Zeta().cfg["nvidia"] is None and not Zeta().cfg["nvidia_seen"]
+    monkeypatch.setattr(gpu, "nvidia_ids", lambda *a: None)
+    assert Zeta().cfg["nvidia_unread"]

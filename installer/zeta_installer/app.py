@@ -16,7 +16,7 @@ from textual.screen import ModalScreen, Screen
 from textual.widgets import Input, Label, ListItem, ListView, OptionList, RichLog, Static
 from textual.widgets.option_list import Option
 
-from . import __version__, install, logo
+from . import __version__, gpu, install, kernel_repo, logo
 from .config import (DEFAULTS, DESKTOPS, DISPLAY_MANAGERS, KERNELS, KEYMAPS, LANGUAGES, THEMES,
                      TIMEZONES, colors)
 
@@ -57,7 +57,7 @@ def questions() -> list:
          ("swap", "Swap", "choice", [("zram", "zram (compressed memory)"), ("file", "4 GB swap file"), ("none", "None")], ""),
          ("bootloader", "Bootloader", "choice", [("grub", "GRUB"), ("systemd-boot", "systemd-boot (experimental)")], "")],
         [("kernel", "Kernel", "choice", [(k, v[0]) for k, v in KERNELS.items()],
-          "COPR kernels are not signed: Secure Boot must be off."),
+          "Zeta: the CachyOS kernel, signed for Secure Boot; needs a CPU\nfrom 2013 or later (x86-64-v3). COPR kernels are not signed:\nSecure Boot must be off."),
          ("repos", "Extra repositories", "choice",
           [("both", "RPM Fusion + Flatpak (Flathub)"), ("rpmfusion", "RPM Fusion only"),
            ("flatpak", "Flatpak only"), ("none", "None")], ""),
@@ -385,6 +385,42 @@ class Menu(Screen):
                                  [("no", "No, back to the menu"), ("yes", "Yes, install")], "no", warn), done)
 
 
+def mok_notice(cfg) -> str:
+    """What to do at the first boot when a Secure Boot key waits for enrolment."""
+    if not cfg.get("secure_boot"):
+        return ""
+    steps = f"Choose Enroll MOK, Continue, Yes, then type this password: {cfg['mok_password']}\n"
+    if cfg.get("kernel") == "zeta":
+        return ("Secure Boot: at the next boot a blue MokManager screen asks to enrol the Zeta key.\n" + steps +
+                "The computer then starts on the Fedora kernel, which makes the Zeta kernel the default:\n"
+                "restart once more and the Zeta kernel runs from then on.")
+    if install.akmod_mok(cfg):
+        return ("Secure Boot: at the next boot a blue MokManager screen asks to enrol the key of the NVIDIA driver.\n"
+                + steps + "The NVIDIA driver loads once the key is enrolled.")
+    return ""
+
+
+def nvidia_notice(cfg) -> str:
+    """What the last screen says about the NVIDIA driver, when it was not the plain install."""
+    kernel = cfg.get("kernel") or "fedora"
+    rpmfusion = cfg.get("repos") in ("both", "rpmfusion")
+    if cfg.get("nvidia_unread"):
+        later = (f"zeta kernel {kernel} installs the driver later" if rpmfusion
+                 else f"enable RPM Fusion, then zeta kernel {kernel} installs the driver")
+        return f"NVIDIA driver not checked: the PCI devices could not be read. With an NVIDIA GPU, {later}."
+    if cfg.get("nvidia") is None:
+        if cfg.get("nvidia_seen"):
+            # an id in neither list may be older than the drivers or newer than the lists: no telling which
+            return "NVIDIA GPU not known to this Zeta version: the open-source driver (nouveau) is used."
+        return ""
+    if not rpmfusion:
+        return "NVIDIA driver not installed: RPM Fusion was not selected. Enable it later to get the driver."
+    if cfg.get("nvidia_later"):
+        return ("NVIDIA driver not installed yet: RPM Fusion no longer has the version the Zeta kernel's module\n"
+                "is built for. zeta update installs it once Zeta's kernel modules catch up.")
+    return ""
+
+
 class Run(Screen):
     BINDINGS = [("r", "reboot", "Reboot"), ("q", "app.quit", "Quit"), ("escape", "back", "Menu")]
 
@@ -416,6 +452,13 @@ class Run(Screen):
         text = "Esc back to the menu   q quit"
         if ok and not self.app.dry_run:
             text = "r reboot   q quit"
+        self.app.cfg["nvidia_later"] = ok and not self.app.dry_run and install.nvidia_deferred()
+        notice = "\n".join(n for n in (mok_notice(self.app.cfg), nvidia_notice(self.app.cfg)) if n)
+        if ok and notice:
+            log = self.query_one(RichLog)
+            log.write("")
+            for line in notice.splitlines():
+                log.write(line)
         self.query_one("#keys", Static).update(text)
 
     def action_back(self):
@@ -480,6 +523,16 @@ class Zeta(App):
 
     def __init__(self, dry_run=True):
         self.cfg = dict(DEFAULTS)
+        # what the Zeta kernel needs, read from this machine
+        help_text = kernel_repo.ldso_help()
+        self.cfg["cpu_v3"] = kernel_repo.x86_64_v3(help_text)
+        self.cfg["kernel"] = kernel_repo.default_kernel(help_text)
+        self.cfg["secure_boot"] = kernel_repo.live_secure_boot()
+        self.cfg["mok_password"] = kernel_repo.mok_password()
+        ids = gpu.nvidia_ids()
+        self.cfg["nvidia"] = gpu.nvidia(ids)
+        self.cfg["nvidia_seen"] = bool(ids)      # an NVIDIA GPU is there, supported or not
+        self.cfg["nvidia_unread"] = ids is None  # the PCI bus could not be read
         self.dry_run = dry_run
         self.groups = questions()
         self.q = {entry[0]: entry for group in self.groups for entry in group}

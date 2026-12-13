@@ -16,7 +16,7 @@ build-backend = "setuptools.build_meta"
 packages = ["zeta_installer"]
 
 [tool.setuptools.package-data]
-zeta_installer = ["art/*.txt", "assets/*.png"]
+zeta_installer = ["art/*.txt", "assets/*.png", "*.txt"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
