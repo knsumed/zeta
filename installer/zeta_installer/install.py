@@ -133,7 +133,7 @@ def validate(cfg) -> list:
     return errs
 
 
-def packages(cfg) -> list:
+def packages(cfg, versions: Optional[dict] = None) -> list:
     """Everything installed with dnf inside the new system (never from the ISO)."""
     pkgs = list(KERNELS[cfg["kernel"]][1])
     if cfg["kernel"] == "zeta":
@@ -154,7 +154,9 @@ def packages(cfg) -> list:
         # Without the label plugin, plymouthd crashes as soon as it runs a script theme.
         pkgs += ["plymouth-plugin-script", "plymouth-plugin-label"]
     if cfg["repos"] in ("both", "rpmfusion"):
-        pkgs += gpu.nvidia_packages(cfg.get("nvidia"), cfg["kernel"])
+        nv = gpu.nvidia_packages(cfg.get("nvidia"), cfg["kernel"])
+        # kernel-zeta's module is built for one driver version: install that one, not RPM Fusion's newest
+        pkgs += versionlock.pin(nv, cfg.get("nvidia"), versions) if cfg["kernel"] == "zeta" else nv
     pkgs += cfg["extra_packages"].split()
     return list(dict.fromkeys(pkgs))
 
@@ -368,7 +370,11 @@ def plan(cfg, releasever: Optional[str] = None) -> list:
         pre = [Write(f"{r}/etc/kernel/install.conf", "layout=bls\n"),
                Cmd(f"{ch} bootctl install --esp-path=/boot/efi")]
     steps.append(Step("Boot preparation", pre))
-    steps.append(Step("Kernel, desktop and packages (dnf)", [Cmd(f"{ch} dnf -y install {KEEP_BRANDING} {' '.join(packages(cfg))}")]))
+    versions = None
+    if cfg["kernel"] == "zeta" and cfg.get("nvidia") and cfg["repos"] in ("both", "rpmfusion"):
+        versions = versionlock.fetch_url(rel)        # None offline: the plain names, `zeta hold` takes over
+    steps.append(Step("Kernel, desktop and packages (dnf)",
+                      [Cmd(f"{ch} dnf -y install {KEEP_BRANDING} {' '.join(packages(cfg, versions))}")]))
 
     # --- bootloader part 2 --------------------------------------------------
     post = []

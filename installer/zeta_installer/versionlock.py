@@ -8,7 +8,10 @@ driver past the prebuilt module. Anything missing or unreadable means "leave the
 """
 import json
 import os
+import tempfile
 import time
+import tomllib
+import subprocess
 from fnmatch import fnmatchcase
 from pathlib import Path
 from typing import Optional
@@ -64,6 +67,28 @@ def lock_target(versions) -> Optional[dict]:
     return clean if any(k in LOCKED for k in clean) else None
 
 
+FAMILY = {"open": "nvidia", "580xx": "nvidia-580xx"}
+
+
+def pin(pkgs: list, nvidia: Optional[str], target: Optional[dict]) -> list:
+    """The driver packages at the version kernel-zeta's module was built for (name-version, as dnf
+    takes it); the plain names when versions.json is not available."""
+    family = FAMILY.get(nvidia or "")
+    version = (target or {}).get(family or "")
+    if not version:
+        return list(pkgs)
+    return [f"{p}-{version}" if p in LOCKED[family] else p for p in pkgs]
+
+
+def fetch_url(rel: str) -> Optional[dict]:
+    """versions.json for the installer (no Shell around it); None when unreachable or garbled."""
+    try:
+        p = subprocess.run(["curl", "-fsS", "-m", "10", url(rel)], capture_output=True, text=True)
+    except OSError:
+        return None
+    return parse(p.stdout) if p.returncode == 0 else None
+
+
 def names(family: str, installed) -> list:
     """The installed packages of a family (its patterns matched against what is installed)."""
     return sorted({n for n in installed for p in LOCKED[family] if fnmatchcase(n, p)})
@@ -105,21 +130,45 @@ def rewrite(text: str, items: list) -> str:
     return head.rstrip("\n") + "\n\n" + kept + render(items)
 
 
+def _foreign(text: str) -> list:
+    """Everything in a lock file that is not Zeta's, parsed (raises ValueError if it is not TOML)."""
+    data = tomllib.loads(text)
+    packages = [p for p in data.get("packages", []) if not str(p.get("comment", "")).startswith(MARK)]
+    return [{k: v for k, v in data.items() if k not in ("packages", "version")}, packages]
+
+
 def _apply(root: Path, items: list) -> bool:
-    """Write Zeta's entries; True if the file now holds them. Never raises."""
+    """Write Zeta's entries; True if the file now holds them. Never raises, never writes a file
+    that does not parse or that changes the user's own locks."""
     path = root / LOCK_FILE.lstrip("/")
+    tmp = None
     try:
         old = path.read_text() if path.exists() else ""
         if not items and not any(_owned(b) for b in _blocks(old)[1]):
             return True                                     # nothing of ours to remove
         new = rewrite(old, items)
-        if new != old:
-            tmp = path.with_name(path.name + ".zeta")
-            tmp.write_text(new)
-            os.replace(tmp, path)
+        if new == old:
+            return True
+        if _foreign(new) != _foreign(old):
+            return False                                    # a layout we do not know: leave it alone
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
+        with os.fdopen(fd, "w") as f:
+            f.write(new)
+            f.flush()
+            os.fsync(f.fileno())
+        os.chmod(tmp, path.stat().st_mode & 0o7777 if path.exists() else 0o644)
+        os.replace(tmp, path)
+        tmp = None
         return True
-    except OSError:
+    except (OSError, ValueError):
         return False
+    finally:
+        if tmp:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
 
 
 def release(root: Path) -> bool:
@@ -158,20 +207,40 @@ def _target(root: Path, sh, force: bool, now: float) -> Optional[dict]:
     return _cached(root)
 
 
-def _installed(sh) -> dict:
+def published(root, sh) -> Optional[dict]:
+    """The published versions right now (cache refreshed), for installing the matching driver."""
+    return _target(Path(root), sh, True, time.time())
+
+
+def _installed(sh) -> Optional[dict]:
+    """name -> epoch of every installed package; None when rpm failed (then nothing may change)."""
     code, out = sh.out("rpm -qa --qf '%{NAME} %{EPOCH}\\n'")
+    if code != 0:
+        return None
     found = {}
-    for line in out.splitlines() if code == 0 else []:
+    for line in out.splitlines():
         name, _, epoch = line.partition(" ")
         found[name] = epoch if epoch.isdigit() else "0"
     return found
+
+
+def _kernel(root: Path) -> Optional[str]:
+    """The everyday kernel from the state; None unless the state parses and names one."""
+    try:
+        kernel = json.loads((root / rebrand.STATE.lstrip("/")).read_text()).get("kernel")
+    except (OSError, ValueError, AttributeError):
+        return None
+    return kernel if isinstance(kernel, str) and kernel else None
 
 
 def hold(root, sh, force: bool = False, verbose: bool = False, now: Optional[float] = None) -> None:
     """With kernel-zeta as the kernel: hold the installed NVIDIA/ZFS userspace at its published
     versions. With another kernel: release Zeta's holds. Without versions.json the locks stay."""
     root = Path(root)
-    if rebrand._load(root).get("kernel") != "zeta":
+    kernel = _kernel(root)
+    if kernel is None:
+        return                                              # state unreadable: change nothing
+    if kernel != "zeta":
         release(root)
         return
     target = _target(root, sh, force, time.time() if now is None else now)
@@ -180,7 +249,10 @@ def hold(root, sh, force: bool = False, verbose: bool = False, now: Optional[flo
             print("zeta: the versions kernel-zeta was built for are not available now; "
                   "the NVIDIA and ZFS holds stay as they are.")
         return
-    items = entries(target, _installed(sh))
+    installed = _installed(sh)
+    if installed is None:
+        return
+    items = entries(target, installed)
     if _apply(root, items) and verbose and items:
         have = {i[0] for i in items}
         held = ", ".join(f"{LABELS[f]} {target[f]}" for f in LOCKED if target.get(f) and names(f, have))
@@ -196,6 +268,6 @@ def hold_main(args, root=Path("/"), sh=None) -> int:
         if root == Path("/") and os.geteuid() != 0:
             return 0
         hold(root, sh or Shell(), force="--refresh" in args, verbose="--refresh" in args)
-    except Exception:
+    except BaseException:          # also Ctrl-C: dnf must never see a traceback from here
         pass
     return 0

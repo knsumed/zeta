@@ -178,3 +178,131 @@ def test_install_hooks_the_hold_into_dnf_and_ships_the_code():
     for f in ("versionlock.py", "gpu.py", "kernel_repo.py", "nvidia-open-pciids.txt", "nvidia-noopen-pciids.txt"):
         assert f in rebrand.FILES and (Path(install.__file__).parent / f).exists()
     assert "hold" in tools.COMMANDS
+
+
+# --- fix round 2 ----------------------------------------------------------------------------
+
+def held_lock():
+    return versionlock.rewrite(USER_LOCK, [("xorg-x11-drv-nvidia", "3", "620.85.02")])
+
+
+def test_failing_rpm_keeps_the_holds(tmp_path):
+    root = system(tmp_path, lock=held_lock())
+    before = (root / LOCK).read_text()
+    versionlock.hold(root, FakeShell(out={"rpm -E": "45\n", "rpm -qa": "", "curl": json.dumps(GOOD)},
+                                     codes={"rpm -qa": 1}), force=True)
+    assert (root / LOCK).read_text() == before
+
+
+def test_unreadable_state_keeps_the_holds(tmp_path):
+    root = system(tmp_path, kernel="fedora", lock=held_lock())
+    before = (root / LOCK).read_text()
+    state_file = root / rebrand.STATE.lstrip("/")
+    for broken in ('{"distro_name": "Ze', "", "[]", '{"kernel": ""}', "{}"):
+        state_file.write_text(broken)
+        versionlock.hold(root, shell(), force=True)
+        assert (root / LOCK).read_text() == before, broken
+    state_file.unlink()
+    versionlock.hold(root, shell(), force=True)
+    assert (root / LOCK).read_text() == before
+    state_file.write_text('{"kernel": "lts"}')
+    versionlock.hold(root, shell(), force=True)
+    assert "zeta:" not in (root / LOCK).read_text()
+
+
+def test_state_write_is_atomic(tmp_path, monkeypatch):
+    root = system(tmp_path)
+    path = root / rebrand.STATE.lstrip("/")
+    path.chmod(0o640)
+    rebrand._write(root, rebrand.STATE, '{"kernel": "lts"}')
+    assert json.loads(path.read_text()) == {"kernel": "lts"} and path.stat().st_mode & 0o777 == 0o640
+    monkeypatch.setattr("os.replace", lambda *a: (_ for _ in ()).throw(OSError("full")))
+    try:
+        rebrand._write(root, rebrand.STATE, "{}")
+    except OSError:
+        pass
+    assert json.loads(path.read_text()) == {"kernel": "lts"}
+    assert [p.name for p in path.parent.iterdir()] == ["branding.json"]       # no temp file left
+
+
+def test_lock_write_uses_a_private_temp_file_and_keeps_the_mode(tmp_path, monkeypatch):
+    root = system(tmp_path)
+    (root / LOCK).chmod(0o600)
+    versionlock.hold(root, shell())
+    assert (root / LOCK).stat().st_mode & 0o777 == 0o600
+    assert not [p.name for p in (root / LOCK).parent.iterdir() if p.name.startswith(".")]
+    monkeypatch.setattr("os.replace", lambda *a: (_ for _ in ()).throw(OSError("full")))
+    versionlock.hold(root, shell(json.dumps({"zeta": {"zfs": "9.9.9"}})), force=True)
+    assert not [p.name for p in (root / LOCK).parent.iterdir() if p.name.startswith(".")]      # cleaned up
+
+
+def test_other_toml_layouts_are_left_alone(tmp_path):
+    inline = ('version = "1.0"\npackages = [ { name = "htop", comment = "mine", '
+              'conditions = [ { key = "evr", comparator = "=", value = "0:3.5.3-1.fc45" } ] } ]\n')
+    indented = ('version = "1.0"\n\n  [[packages]]\n  name = "htop"\n  comment = "mine"\n\n'
+                '  [[packages.conditions]]\n  key = "evr"\n  comparator = "="\n  value = "0:3.5.3-1.fc45"\n')
+    for i, layout in enumerate((inline, "not = [valid toml")):
+        root = system(tmp_path / str(i), lock=layout)
+        versionlock.hold(root, shell(), force=True)
+        assert (root / LOCK).read_text() == layout
+        assert versionlock.release(root) in (True, False) and (root / LOCK).read_text() == layout
+    # indented tables are valid TOML: Zeta's entries are added, the user's stay exactly as they were
+    root = system(tmp_path / "ind", lock=indented)
+    versionlock.hold(root, shell(), force=True)
+    assert (root / LOCK).read_text().startswith(indented.rstrip("\n")) and entries(root)["htop"] == ["0:3.5.3-1.fc45"]
+    assert entries(root)["zfs"][0] == "0:2.4.5"
+    # a layout we do understand, with extra keys and comments, keeps all of them
+    rich = USER_LOCK.replace('comment = "mine"', 'comment = "mine"\nextra = [1, 2]') + "\n# a note\n"
+    root = system(tmp_path / "rich", lock=rich)
+    versionlock.hold(root, shell(), force=True)
+    assert 'extra = [1, 2]' in (root / LOCK).read_text() and "# a note" in (root / LOCK).read_text()
+    assert entries(root)["zfs"][0] == "0:2.4.5"
+
+
+def test_ctrl_c_in_the_hook_is_quiet(tmp_path, capsys):
+    root = system(tmp_path)
+
+    class Interrupted(FakeShell):
+        def out(self, cmd):
+            raise KeyboardInterrupt
+    assert versionlock.hold_main([], root=root, sh=Interrupted()) == 0
+    assert capsys.readouterr() == ("", "")
+
+
+def test_driver_is_installed_at_the_published_version(tmp_path, keys, monkeypatch):
+    zeta = dict(DEFAULTS, disk="/dev/vda", username="ana", password="x", kernel="zeta", repos="both", nvidia="open")
+    v = versionlock.lock_target(GOOD)
+    pk = install.packages(zeta, v)
+    assert "xorg-x11-drv-nvidia-620.85.02" in pk and "xorg-x11-drv-nvidia-cuda-620.85.02" in pk
+    assert "kernel-zeta-nvidia-open" in pk and "xorg-x11-drv-nvidia" not in pk
+    assert "xorg-x11-drv-nvidia-580xx-580.196.07" in install.packages(dict(zeta, nvidia="580xx"), v)
+    assert "xorg-x11-drv-nvidia" in install.packages(zeta, None)                    # versions.json missing
+    assert "akmod-nvidia" in install.packages(dict(zeta, kernel="fedora"), v)       # other kernels: plain names
+    # the install plan fetches versions.json for a zeta + NVIDIA install and uses it
+    monkeypatch.setattr(versionlock, "fetch_url", lambda rel: v)
+    cmd = next(a.sh for s in install.plan(zeta, "45") for a in s.actions
+               if isinstance(a, install.Cmd) and "dnf -y install" in a.sh and "kernel-zeta" in a.sh)
+    assert "xorg-x11-drv-nvidia-620.85.02" in cmd
+    monkeypatch.setattr(versionlock, "fetch_url", lambda rel: None)
+    cmd = next(a.sh for s in install.plan(zeta, "45") for a in s.actions
+               if isinstance(a, install.Cmd) and "dnf -y install" in a.sh and "kernel-zeta" in a.sh)
+    assert "xorg-x11-drv-nvidia-cuda " in cmd + " " and "620.85.02" not in cmd
+
+
+def test_zeta_kernel_installs_the_published_driver(tmp_path, keys):
+    root = with_gpu(system(tmp_path, kernel="fedora"))
+    (root / f"boot/vmlinuz-{ZKVER}").write_text("")
+    sh = zeta_sh()
+    sh.outs.update({"rpm -E": "45\n", "rpm -qa": INSTALLED, "curl": json.dumps(GOOD)})
+    assert tools.kernel_main(["zeta", "-y"], root=root, sh=sh) == 0
+    inst = next(c for c in sh.ran if c.startswith("dnf install -y --allowerasing") and "kernel-zeta" in c)
+    assert "xorg-x11-drv-nvidia-620.85.02 xorg-x11-drv-nvidia-cuda-620.85.02 kernel-zeta-nvidia-open" in inst
+    # without versions.json: the plain names
+    root = with_gpu(system(tmp_path / "off", kernel="fedora"))
+    (root / f"boot/vmlinuz-{ZKVER}").write_text("")
+    sh = zeta_sh()
+    sh.outs.update({"rpm -E": "45\n", "rpm -qa": INSTALLED, "curl": ""})
+    sh.codes["curl"] = 22
+    assert tools.kernel_main(["zeta", "-y"], root=root, sh=sh) == 0
+    inst = next(c for c in sh.ran if c.startswith("dnf install -y --allowerasing") and "kernel-zeta" in c)
+    assert "xorg-x11-drv-nvidia xorg-x11-drv-nvidia-cuda kernel-zeta-nvidia-open" in inst

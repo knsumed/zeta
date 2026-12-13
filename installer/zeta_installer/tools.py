@@ -358,7 +358,7 @@ def kernel_main(args, root=Path("/"), sh=None) -> int:
         return 1
     if copr and sh.run(f"dnf -y copr enable {copr}"):
         return _err("kernel", f"could not enable the COPR {copr}")
-    nv = _nvidia_packages(root, name)
+    nv = _nvidia_packages(root, name, sh)
     code = sh.run(f"dnf install{yes}{' --allowerasing' if nv else ''} {' '.join(pkgs + nv)}")
     if code:
         return code
@@ -370,12 +370,16 @@ def kernel_main(args, root=Path("/"), sh=None) -> int:
     return code
 
 
-def _nvidia_packages(root, kernel) -> list:
+def _nvidia_packages(root, kernel, sh=None) -> list:
     """The NVIDIA driver and module for this kernel; nothing without a GPU they support."""
     ids = gpu.nvidia_ids(root / gpu.SYSFS.relative_to("/"))
     if ids is None:
         print("zeta kernel: could not read the PCI devices, the NVIDIA driver was not checked.", file=sys.stderr)
-    return gpu.nvidia_packages(gpu.nvidia(ids), kernel)
+    family = gpu.nvidia(ids)
+    pkgs = gpu.nvidia_packages(family, kernel)
+    if kernel == "zeta" and family:
+        pkgs = versionlock.pin(pkgs, family, versionlock.published(root, sh))
+    return pkgs
 
 
 def _drop_other_module(sh, yes, kernel):
@@ -444,7 +448,7 @@ def _zeta_kernel(root, sh, yes) -> int:
         pw = kernel_repo.mok_password()
         code = code or sh.run(f"dnf install{yes} akmods dkms") or \
             _apply(install.mok_request({"mok_password": pw}, ""), sh)
-    nv = _nvidia_packages(root, "zeta")
+    nv = _nvidia_packages(root, "zeta", sh)
     code = code or sh.run(f"dnf install{yes}{' --allowerasing' if nv else ''} {' '.join(KERNELS['zeta'][1] + nv)}")
     if code:
         return code

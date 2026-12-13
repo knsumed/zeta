@@ -7,6 +7,7 @@ import json
 import os
 import re
 import subprocess
+import tempfile
 import sys
 from pathlib import Path
 
@@ -67,7 +68,23 @@ def refresh_main(args=None, root=Path("/"), run=None, fedora=_rpm_fedora) -> int
 def _write(root: Path, path: str, content: str):
     p = root / path.lstrip("/")
     p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text(content)
+    fd, tmp = tempfile.mkstemp(dir=p.parent, prefix=f".{p.name}.")      # atomic: readers never see half a file
+    try:
+        with os.fdopen(fd, "w") as f:
+            f.write(content)
+            f.flush()
+            os.fsync(f.fileno())
+        if p.exists():
+            os.chmod(tmp, p.stat().st_mode & 0o7777)
+        else:
+            os.chmod(tmp, 0o644)
+        os.replace(tmp, p)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
 
 
 def _exists(root: Path, path: str) -> bool:
