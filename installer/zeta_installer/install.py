@@ -137,8 +137,9 @@ def packages(cfg, versions: Optional[dict] = None) -> list:
     """Everything installed with dnf inside the new system (never from the ISO)."""
     pkgs = list(KERNELS[cfg["kernel"]][1])
     if cfg["kernel"] == "zeta":
-        # the Fedora kernel stays as a fallback in the boot menu; mokutil for the default switch
-        pkgs += ["kernel", "mokutil"] + (["akmods", "dkms"] if cfg.get("secure_boot") else [])
+        # the Fedora kernel stays as a fallback in the boot menu; mokutil and grubby for the default
+        # switch (only akmods pulls grubby in, and only under Secure Boot)
+        pkgs += ["kernel", "mokutil", "grubby"] + (["akmods", "dkms"] if cfg.get("secure_boot") else [])
     label, de_pkgs, _, _, x11 = DESKTOPS[cfg["desktop"]]
     if de_pkgs:
         pkgs += de_pkgs + GRAPHICAL_BASE + (X11_BASE if x11 else [])

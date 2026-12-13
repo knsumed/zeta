@@ -129,6 +129,14 @@ def test_fedora_stays_default_until_the_key_is_enrolled(zeta_keys):
     assert "mokutil" in install.packages(c)
 
 
+def test_zeta_kernel_brings_grubby_for_the_default_switch(zeta_keys):
+    # the plan and zeta kernel --activate run grubby; without Secure Boot nothing else pulls it in
+    # (akmods does, under Secure Boot), and @core does not have it
+    c = cfg(kernel="zeta", secure_boot=False)
+    assert any("grubby --set-default" in x for x in commands(c))
+    assert "grubby" in install.packages(c)
+
+
 def test_secure_boot_enrols_all_keys_in_one_request(zeta_keys):
     from zeta_installer import kernel_repo
     c = cfg(kernel="zeta", secure_boot=True, mok_password="48151623")
