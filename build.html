@@ -47,7 +47,9 @@ python3 -m zeta_installer</code></pre>
 sudo ./iso/build-iso.sh</code></pre>
 
     <h2 class="mono">Status</h2>
-    <div class="text"><p>The ISO builds at 665 MB and boots in a virtual machine. A console install and a KDE Plasma install both start from their own disk, with the Zeta wallpaper, login screen and lock screen. The other desktops, the COPR kernels and real hardware are not tested yet.</p></div>
+    <div class="text"><p>The ISO builds at 665 MB and boots in a virtual machine. A console install and a KDE Plasma install both start from their own disk, with the Zeta wallpaper, login screen and lock screen. The other desktops, the COPR kernels and real hardware are not tested yet.</p><p>Rebuilt on 13 December 2026. After a real KDE Plasma install, 41 everyday dnf commands were run on the installed system and all passed (the full output of <code>dnf upgrade</code> and <code>dnf install</code> shows no error or warning): install, remove, upgrade, distro-sync, groups, history, RPM Fusion, a third-party repository, <code>dnf copr enable</code> then install from that COPR, and <code>dnf system-upgrade</code> to Fedora 46. The COPR error of earlier ISOs (<code>Status code: 400 … fedora-%{releasever}</code>) is fixed. On a system installed from an older ISO, fix it with:</p></div>
+    <pre><code>sudo mkdir -p /etc/dnf/plugins
+printf '[main]\ndistribution = fedora\nreleasever = 45\n' | sudo tee /etc/dnf/plugins/copr.vendor.conf</code></pre>
     <a class="next" href="philosophy.html"><span class="mono">Next</span><span>Back to the philosophy &rarr;</span></a>
   </div>
 </main>
