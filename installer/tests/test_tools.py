@@ -199,6 +199,21 @@ def test_kernel_installs_from_copr_and_boots_it_by_default(tmp_path):
     assert state(root)["kernel"] == "lts"
 
 
+def test_kernel_installs_grubby_before_it_needs_it(tmp_path):
+    # systems installed with the Fedora kernel and no Secure Boot have no grubby
+    root = make_system(tmp_path)
+    (root / "boot/vmlinuz-6.18.9-200.lts.fc45.x86_64").write_text("")
+    sh = kernel_sh()
+    assert tools.kernel_main(["lts", "-y"], root=root, sh=sh) == 0
+    assert sh.ran.index("dnf install -y grubby") < sh.ran.index("grubby --set-default /boot/vmlinuz-6.18.9-200.lts.fc45.x86_64")
+    sh = kernel_sh(progs={"grubby"})
+    assert tools.kernel_main(["lts", "-y"], root=root, sh=sh) == 0
+    assert "dnf install -y grubby" not in sh.ran
+    sh = kernel_sh(codes={"dnf install -y grubby": 1})
+    assert tools.kernel_main(["lts", "-y"], root=root, sh=sh) == 2
+    assert not any(c.startswith("grubby --set-default") for c in sh.ran)
+
+
 def test_kernel_refuses_a_copr_kernel_under_secure_boot_unless_forced(tmp_path):
     root = make_system(tmp_path)
     (root / "boot/vmlinuz-6.18.9-200.lts.fc45.x86_64").write_text("")

@@ -398,6 +398,9 @@ def _boot_by_default(root, sh, name) -> int:
         return _err("kernel", f"{pkgs[0]} is installed but no kernel of it was found in /boot")
     core = f"{pkgs[0]}-core"
     package = core if sh.out(f"rpm -q {core}")[0] == 0 else pkgs[0]
+    # only akmods pulls grubby in: a system installed without Secure Boot may not have it
+    if not sh.has("grubby") and sh.run("dnf install -y grubby"):
+        return _err("kernel", "could not install grubby, which sets the default boot entry")
     if sh.run(f"grubby --set-default /boot/vmlinuz-{kver}"):
         return _err("kernel", "could not make it the default boot entry")
     _default_kernel_package(root, package)
