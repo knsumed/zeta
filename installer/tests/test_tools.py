@@ -431,3 +431,64 @@ def test_kernel_without_rpm_fusion_skips_the_driver(tmp_path, keys, capsys):
     assert "dnf install -y kernel-zeta kernel-zeta-devel" in sh.ran and not any("nvidia" in c for c in sh.ran)
     imp = next(i for i, c in enumerate(sh.ran) if c.startswith("mokutil --import"))
     assert sh.ran.index("rpm -q rpmfusion-nonfree-release") < imp
+
+
+# --- zeta kernel fedora|lts under Secure Boot: the akmods key -------------------------
+
+FKVER = "7.3.8-300.fc45.x86_64"
+
+
+def akmods_sh(sb="SecureBoot enabled", test="not enrolled", **kw):
+    from zeta_installer import kernel_repo
+    sh = kernel_sh(sb=sb, kver=FKVER, **kw)
+    sh.outs = {"mokutil --test-key": f"{kernel_repo.AKMODS_CERT} is {test}\n", **sh.outs}
+    return sh
+
+
+def test_other_kernel_under_secure_boot_enrols_the_akmods_key(tmp_path, capsys):
+    # akmod-nvidia's module is signed with the akmods key: not enrolled, lockdown refuses it (black screen)
+    from zeta_installer import kernel_repo
+    root = with_gpu(make_system(tmp_path))
+    (root / f"boot/vmlinuz-{FKVER}").write_text("")
+    sh = akmods_sh()
+    assert tools.kernel_main(["fedora", "-y"], root=root, sh=sh) == 0
+    inst = "dnf install -y --allowerasing kernel xorg-x11-drv-nvidia xorg-x11-drv-nvidia-cuda akmod-nvidia"
+    assert f"mokutil --test-key {kernel_repo.AKMODS_CERT}" in sh.ran
+    # the same request as the installer's: the akmods key, and DKMS's when it is there
+    req = [a.sh for a in install.mok_request({"mok_password": "PW"}, "", zeta=False)]
+    imp = next(c for c in sh.ran if "mokutil --import" in c)
+    assert imp == req[3] and "kmodgenca -a" in sh.ran
+    gen = next(c for c in sh.ran if c.startswith("mokutil --generate-hash="))
+    pw = gen.split("=")[1].split()[0]
+    assert sh.ran.index(inst) < sh.ran.index(imp) < sh.ran.index(f"grubby --set-default /boot/vmlinuz-{FKVER}")
+    out = capsys.readouterr().out
+    assert "Enroll MOK" in out and pw in out and "restart" in out.lower()
+    assert state(root)["kernel"] == "fedora"
+    # a request already waiting: replaced, so the password printed is the one that works
+    root = with_gpu(make_system(tmp_path / "pending"))
+    (root / f"boot/vmlinuz-{FKVER}").write_text("")
+    sh = akmods_sh(test="already in the enrollment request")
+    assert tools.kernel_main(["fedora", "-y"], root=root, sh=sh) == 0
+    assert sh.ran.index("mokutil --revoke-import") < sh.ran.index(next(c for c in sh.ran if "mokutil --import" in c))
+
+
+def test_other_kernel_leaves_mok_alone_when_not_needed(tmp_path, capsys):
+    for sb, test, gpu_ in (("SecureBoot enabled", "already enrolled", True),     # enrolled before
+                           ("SecureBoot disabled", "not enrolled", True),         # nothing checks signatures
+                           ("SecureBoot enabled", "not enrolled", False)):        # no akmod installed
+        root = make_system(tmp_path / f"{sb[11:]}-{test[:3]}-{gpu_}")
+        if gpu_:
+            with_gpu(root)
+        (root / f"boot/vmlinuz-{FKVER}").write_text("")
+        sh = akmods_sh(sb=sb, test=test)
+        assert tools.kernel_main(["fedora", "-y"], root=root, sh=sh) == 0
+        assert not any("mokutil --import" in c or "kmodgenca" in c or "revoke" in c for c in sh.ran)
+        assert "Enroll MOK" not in capsys.readouterr().out
+
+
+def test_other_kernel_stays_as_it_was_when_the_key_request_fails(tmp_path):
+    root = with_gpu(make_system(tmp_path))
+    (root / f"boot/vmlinuz-{FKVER}").write_text("")
+    sh = akmods_sh(codes={"kmodgenca": 1})
+    assert tools.kernel_main(["fedora", "-y"], root=root, sh=sh) == 1
+    assert not any(c.startswith("grubby --set-default") for c in sh.ran)

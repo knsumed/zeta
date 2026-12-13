@@ -372,8 +372,15 @@ def kernel_main(args, root=Path("/"), sh=None) -> int:
     code = 1
     try:
         code = sh.run(f"dnf install{yes}{' --allowerasing' if nv else ''} {' '.join(pkgs + nv)}")
+        pw = None
+        if code == 0 and any(p.startswith("akmod-") for p in pkgs + nv) and _secure_boot(sh):
+            # the akmod signs its module with the akmods key: not enrolled, lockdown refuses it
+            code, pw = _akmods_key_request(sh)
         if code == 0:
             code = _boot_by_default(root, sh, name)
+        if code == 0 and pw:
+            print(MOK_STEPS.format(what="the key that signs the NVIDIA driver (akmods)", pw=pw) +
+                  "The NVIDIA driver loads once the key is enrolled.")
         if code == 0 and nv:
             _drop_other_module(sh, yes, name)      # only once the new kernel is the default
     finally:
@@ -384,6 +391,24 @@ def kernel_main(args, root=Path("/"), sh=None) -> int:
             _save(root, cfg)
             versionlock.hold(root, sh, force=True, verbose=True)
     return code
+
+
+MOK_STEPS = ("Secure Boot needs {what} first: restart, and on the blue\n"
+             "MokManager screen choose Enroll MOK, Continue, Yes, then type this password: {pw}\n")
+
+
+def _akmods_key_request(sh) -> tuple:
+    """(exit code, MOK password) after queueing the akmods key (and DKMS's) for enrolment, as the
+    installer does; (0, None) when it is enrolled already. A request already waiting is replaced:
+    mokutil skips keys it already has and would keep the earlier password."""
+    test = sh.out(f"mokutil --test-key {kernel_repo.AKMODS_CERT}")[1]
+    if "already enrolled" in test:
+        return 0, None
+    pw = kernel_repo.mok_password()
+    acts = install.mok_request({"mok_password": pw}, "", zeta=False)
+    if "enrollment request" in test:
+        acts = [install.Cmd("mokutil --revoke-import", may_fail=True)] + acts
+    return _apply(acts, sh), pw
 
 
 def _nvidia_packages(root, kernel, sh) -> list:
@@ -519,8 +544,7 @@ def _zeta_kernel(root, sh, yes) -> int:
     cfg["kernel"] = "zeta"          # its modules are in: the driver is held at their version from now on
     _save(root, cfg)
     versionlock.hold(root, sh, force=True, verbose=True)
-    print("The Zeta kernel is installed. Secure Boot needs its key first: restart, and on the blue\n"
-          f"MokManager screen choose Enroll MOK, Continue, Yes, then type this password: {pw}\n"
+    print("The Zeta kernel is installed. " + MOK_STEPS.format(what="its key", pw=pw) +
           "The Zeta kernel boots by default from the restart after that.")
     return 0
 
