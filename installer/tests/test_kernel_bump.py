@@ -100,3 +100,25 @@ def test_cli_raises_the_build_when_the_inputs_changed_whatever_the_event(tmp_pat
     assert bump.main([str(spec), "--tag", "cachyos-7.3.9-1"]) == 0
     assert capsys.readouterr().out.strip() == "changed 7.3.9-1.1"
     assert f"%define _zeta_inputs {bump.inputs_hash(d)}\n" in spec.read_text()
+
+
+MODULES_SPEC = SPEC.replace("Name:", "%define _nv_ver 620.85.02\n%define _nv580_ver 580.196.07\n%define _zfs_ver 2.4.5\nName:")
+VERSIONS = "nvidia=620.90.01,nvidia-580xx=580.196.07,zfs=2.4.5"
+
+
+def test_set_modules_changes_versions_and_counts_as_a_change(tmp_path, capsys):
+    out = bump.set_modules(MODULES_SPEC, {"nvidia": "620.90.01", "nvidia-580xx": "580.200.01", "zfs": "2.4.6"})
+    assert "%define _nv_ver 620.90.01\n" in out
+    assert "%define _nv580_ver 580.200.01\n" in out
+    assert "%define _zfs_ver 2.4.6\n" in out
+    d = kernel_dir(tmp_path, MODULES_SPEC.replace("Name:", "%define _zeta_inputs none\nName:"))
+    spec = d / "kernel-zeta.spec"
+    assert bump.main([str(spec), "--tag", "cachyos-7.3.8-1"]) == 0
+    capsys.readouterr()
+    assert bump.main([str(spec), "--tag", "cachyos-7.3.8-1", "--modules", "nvidia=620.85.02,nvidia-580xx=580.196.07,zfs=2.4.5"]) == 0
+    assert capsys.readouterr().out.strip() == "unchanged"
+    assert bump.main([str(spec), "--tag", "cachyos-7.3.8-1", "--modules", VERSIONS]) == 0
+    assert capsys.readouterr().out.strip() == "changed 7.3.8-1.4"           # the macros are inside the inputs hash
+    assert "%define _nv_ver 620.90.01\n" in spec.read_text()
+    assert bump.main([str(spec), "--tag", "cachyos-7.3.8-1", "--modules", VERSIONS]) == 0
+    assert capsys.readouterr().out.strip() == "unchanged"

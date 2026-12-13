@@ -21,8 +21,8 @@
 # CachyOS Linux Kernel Release from https://github.com/CachyOS/linux/releases
 %define _cachyos_release 1
 # Zeta rebuilds of the same CachyOS release: back to 1 on each new release
-%define _zeta_build 1
-%define _zeta_inputs d25fac59e3ae72d6
+%define _zeta_build 2
+%define _zeta_inputs cb4c55d114b98cad
 
 %define _rpmver %{version}-%{release}
 %define _kver %{_rpmver}.%{_arch}
@@ -37,19 +37,15 @@
 # ThinLTO
 %define _build_lto 1
 
+# Userspace driver versions (RPM Fusion, OpenZFS), followed by bump.py --modules
+%define _nv_ver 620.85.02
+%define _nv580_ver 580.196.07
+%define _zfs_ver 2.4.5
+
 # Builds nvidia-open kernel modules with
 # the kernel
 %define _nv_pkg open-gpu-kernel-modules-%{_nv_ver}
-%if 0%{?fedora} >= 43
-    %define _build_nv 0
-    %define _nv_ver 580.119.02
-%elif 0%{?rhel}
-    %define _build_nv 0
-%else
-    %define _build_nv 0
-    %define _nv_ver 580.119.02
-    %define _nv_old 1
-%endif
+%define _build_nv 0
 
 # Define the tickrate used by the kernel
 # Valid values: 100, 250, 300, 500, 600, 750 and 1000

@@ -254,3 +254,10 @@ def test_workflow_watches_cachyos_and_kernel_changes():
     on = wf[True] if True in wf else wf["on"]      # yaml reads the key on as True
     assert on["schedule"][0]["cron"] == "17 */6 * * *"
     assert "kernel/**" in on["push"]["paths"] and "workflow_dispatch" in on
+
+
+def test_userspace_versions_script_prints_three_keys():
+    text = (KERNEL / "userspace-versions.sh").read_text()
+    for needle in ("xorg-x11-drv-nvidia-580xx", "zfs-release", "repoquery", "nvidia=", "nvidia-580xx=", "zfs="):
+        assert needle in text
+    assert sh("bash", "-n", str(KERNEL / "userspace-versions.sh")).returncode == 0

@@ -2,6 +2,7 @@
 """Follow CachyOS kernel releases in kernel-zeta.spec.
 
   bump.py SPEC [--tags-from-git URL | --tag TAG] [--branch latest|X.Y] [--kernel-changed]
+  [--modules nvidia=X,nvidia-580xx=Y,zfs=Z]
 
 Prints "changed VERSION-REL" after updating SPEC, or "unchanged". A newer CachyOS tag sets
 the version macros and resets the Zeta build to 1; the same tag with a change to what goes into
@@ -59,6 +60,19 @@ def bump(spec_text: str, tag, kernel_changed: bool) -> str:
     return spec_text
 
 
+MODULE_MACROS = {"nvidia": "_nv_ver", "nvidia-580xx": "_nv580_ver", "zfs": "_zfs_ver"}
+
+
+def set_modules(spec_text: str, versions: dict) -> str:
+    """Set the userspace driver versions (keys nvidia, nvidia-580xx, zfs). These macros stay in
+    the inputs hash, so a new module version raises the Zeta build."""
+    out = spec_text
+    for key, macro in MODULE_MACROS.items():
+        if key in versions:
+            out = _set(out, macro, versions[key])
+    return out
+
+
 VERSION_MACROS = re.compile(r"^%define (_basekver|_stablekver|_cachyos_release|_zeta_build|_zeta_inputs) .*\n?", re.M)
 
 
@@ -88,16 +102,20 @@ def main(argv=None) -> int:
     src.add_argument("--tag")
     p.add_argument("--branch", default="latest")
     p.add_argument("--kernel-changed", action="store_true")
+    p.add_argument("--modules", metavar="nvidia=X,nvidia-580xx=Y,zfs=Z", help="userspace driver versions")
     a = p.parse_args(argv)
     spec = Path(a.spec)
-    text = spec.read_text()
+    original = text = spec.read_text()
+    if a.modules:
+        text = set_modules(text, dict(kv.split("=", 1) for kv in a.modules.split(",")))
+        spec.write_text(text)       # the inputs hash reads the spec from disk
     tag = a.tag if a.tag else newest_tag(remote_tags(a.tags_from_git), a.branch) if a.tags_from_git else None
     recorded = re.search(r"^%define _zeta_inputs (\S+)$", text, re.M)
     inputs = inputs_hash(spec.parent) if recorded else None
     out = bump(text, tag, a.kernel_changed or (recorded is not None and recorded.group(1) != inputs))
     if recorded:
         out = _set(out, "_zeta_inputs", inputs)
-    if out == text:
+    if out == original:
         print("unchanged")
         return 0
     spec.write_text(out)
