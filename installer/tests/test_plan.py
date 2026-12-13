@@ -145,10 +145,15 @@ def test_secure_boot_enrols_all_keys_in_one_request(zeta_keys):
     assert any(x.endswith("kmodgenca -a") for x in cmds) and any(x.endswith("dkms generate_mok") for x in cmds)
     imports = [x for x in cmds if "mokutil --import" in x]
     assert len(imports) == 1
+    # inside the new system: kmodgenca's public_key.der is an absolute symlink, which only
+    # resolves there (outside, mokutil failed with "Failed to get file status")
+    assert imports[0].startswith("arch-chroot /mnt/zeta mokutil --import ")
     for key in (kernel_repo.SB_CERT_PATH, "/etc/pki/akmods/certs/public_key.der", "/var/lib/dkms/mok.pub"):
-        assert "/mnt/zeta" + key in imports[0]
-    assert "--hash-file" in imports[0]
-    assert any("mokutil --generate-hash=48151623" in x for x in cmds)
+        assert f" {key} " in imports[0]
+    # arch-chroot mounts a fresh /tmp: the hash file is where both sides see it
+    assert imports[0].endswith(" --hash-file /var/tmp/zeta-mok.hash")
+    assert "mokutil --generate-hash=48151623 > /mnt/zeta/var/tmp/zeta-mok.hash" in cmds
+    assert cmds.index("rm -f /mnt/zeta/var/tmp/zeta-mok.hash") > cmds.index(imports[0])
 
 
 def test_no_mok_request_when_secure_boot_is_off(zeta_keys):

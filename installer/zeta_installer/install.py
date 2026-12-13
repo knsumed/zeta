@@ -242,12 +242,15 @@ def zeta_kernel_repo(r: str = ROOT) -> list:
 
 def mok_request(cfg, r: str = ROOT) -> list:
     """Under Secure Boot: the Zeta key and the akmods and DKMS keys (NVIDIA, ZFS), enrolled in
-    one request that the user confirms once in MokManager at the next boot."""
-    keys = " ".join(f"{r}{k}" for k in (kernel_repo.SB_CERT_PATH, kernel_repo.AKMODS_CERT, kernel_repo.DKMS_CERT))
+    one request that the user confirms once in MokManager at the next boot.
+    The import runs inside the new system: kmodgenca's public_key.der is an absolute symlink."""
+    keys = " ".join((kernel_repo.SB_CERT_PATH, kernel_repo.AKMODS_CERT, kernel_repo.DKMS_CERT))
+    hash_file = "/var/tmp/zeta-mok.hash"          # not /tmp: arch-chroot mounts a fresh one
     return [Cmd(f"{chroot(r)}kmodgenca -a"),
             Cmd(f"{chroot(r)}dkms generate_mok"),
-            Cmd(f"mokutil --generate-hash={cfg['mok_password']} > /tmp/zeta-mok.hash"),
-            Cmd(f"mokutil --import {keys} --hash-file /tmp/zeta-mok.hash")]
+            Cmd(f"mokutil --generate-hash={cfg['mok_password']} > {r}{hash_file}"),
+            Cmd(f"{chroot(r)}mokutil --import {keys} --hash-file {hash_file}"),
+            Cmd(f"rm -f {r}{hash_file}")]
 
 
 def plan(cfg, releasever: Optional[str] = None) -> list:

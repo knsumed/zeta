@@ -301,7 +301,7 @@ def test_zeta_kernel_under_secure_boot_asks_for_the_key_first(tmp_path, keys, ca
     imports = [c for c in sh.ran if c.startswith("mokutil --import")]
     # the akmods and DKMS keys go in the same request, or NVIDIA and ZFS fail after enrolment
     assert imports == [f"mokutil --import {kernel_repo.SB_CERT_PATH} {kernel_repo.AKMODS_CERT} {kernel_repo.DKMS_CERT} "
-                       "--hash-file /tmp/zeta-mok.hash"]
+                       "--hash-file /var/tmp/zeta-mok.hash"]
     assert "dnf install -y akmods dkms" in sh.ran and "kmodgenca -a" in sh.ran
     assert any(c.startswith("mokutil --generate-hash=") for c in sh.ran)
     assert "dnf install -y kernel-zeta kernel-zeta-devel" in sh.ran
