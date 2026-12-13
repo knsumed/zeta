@@ -230,8 +230,18 @@ Zeta repackages, without changing a byte of the signed files:
 - Default kernel: kernel-zeta when Secure Boot is off, or on with the Zeta certificate in db;
   else the Fedora kernel, and `zeta-kernel-default.service` switches once the certificate is in
   db (same service, new condition).
-- Fortnite is not set up by the installer (it needs Secure Boot on first). The last screen
-  mentions `zeta fortnite setup`.
+- **Kernel question (owner's decision).** A new choice, first in the list when the CPU supports
+  x86-64-v3 and the bootloader is GRUB: `zeta-eac`, "Zeta + Fortnite (CachyOS EAC)". It installs
+  kernel-zeta as the everyday kernel, exactly as `zeta`, plus the Fortnite side: the EAC packages
+  matching the GPU and ZFS use, the ESP copy, the systemd-boot entry and the firmware boot entry
+  (what `zeta fortnite setup` does). `zeta` (without Fortnite) stays the default choice.
+  - If the firmware was in Setup Mode, the keys are enrolled during the install and Fortnite works
+    once Secure Boot is turned on. If not, everything is installed and the last screen says to run
+    `zeta secureboot setup` (after putting the BIOS in Setup Mode) before `zeta fortnite`.
+  - Recorded in the state as `kernel: "zeta"` plus `fortnite: true`; `zeta kernel` keeps managing
+    the everyday kernel only.
+- With the plain `zeta` choice, Fortnite is not set up; the last screen mentions
+  `zeta fortnite setup`.
 
 ### CI
 
@@ -257,6 +267,8 @@ Zeta repackages, without changing a byte of the signed files:
 - **Licences.** The owner accepts publishing prebuilt ZFS (CDDL) and NVIDIA 580xx (proprietary)
   modules, for both kernels, from the Zeta repository, as CachyOS, Ubuntu (ZFS) and RPM Fusion
   (NVIDIA) do. Licence files ship in each package.
+- **Installer kernel choice:** "Zeta + Fortnite (CachyOS EAC)" installs kernel-zeta for every day
+  and the EAC kernel ready for `zeta fortnite` (not EAC every day).
 - **Old NVIDIA cards** (Maxwell, Pascal, Volta) are kept: 580xx on both kernels.
 
 ## Later (not in this work)
