@@ -16,7 +16,7 @@ from textual.screen import ModalScreen, Screen
 from textual.widgets import Input, Label, ListItem, ListView, OptionList, RichLog, Static
 from textual.widgets.option_list import Option
 
-from . import __version__, install, kernel_repo, logo
+from . import __version__, gpu, install, kernel_repo, logo
 from .config import (DEFAULTS, DESKTOPS, DISPLAY_MANAGERS, KERNELS, KEYMAPS, LANGUAGES, THEMES,
                      TIMEZONES, colors)
 
@@ -394,6 +394,13 @@ def mok_notice(cfg) -> str:
             "Until then the Fedora kernel boots; the Zeta kernel takes over once the key is enrolled.")
 
 
+def nvidia_notice(cfg) -> str:
+    """An NVIDIA GPU was found but RPM Fusion, which ships the driver, was not chosen."""
+    if cfg.get("nvidia") is None or cfg["repos"] in ("both", "rpmfusion"):
+        return ""
+    return "NVIDIA driver not installed: RPM Fusion was not selected. Enable it later to get the driver."
+
+
 class Run(Screen):
     BINDINGS = [("r", "reboot", "Reboot"), ("q", "app.quit", "Quit"), ("escape", "back", "Menu")]
 
@@ -425,7 +432,7 @@ class Run(Screen):
         text = "Esc back to the menu   q quit"
         if ok and not self.app.dry_run:
             text = "r reboot   q quit"
-        notice = mok_notice(self.app.cfg)
+        notice = "\n".join(n for n in (mok_notice(self.app.cfg), nvidia_notice(self.app.cfg)) if n)
         if ok and notice:
             log = self.query_one(RichLog)
             log.write("")
@@ -501,6 +508,7 @@ class Zeta(App):
         self.cfg["kernel"] = kernel_repo.default_kernel(help_text)
         self.cfg["secure_boot"] = kernel_repo.live_secure_boot()
         self.cfg["mok_password"] = kernel_repo.mok_password()
+        self.cfg["nvidia"] = gpu.nvidia(gpu.lspci())
         self.dry_run = dry_run
         self.groups = questions()
         self.q = {entry[0]: entry for group in self.groups for entry in group}

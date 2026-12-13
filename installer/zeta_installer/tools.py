@@ -10,7 +10,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from . import branding, install, kernel_repo, rebrand
+from . import branding, gpu, install, kernel_repo, rebrand
 from .config import DESKTOPS, DISPLAY_MANAGERS, GRAPHICAL_BASE, KERNELS, THEMES, X11_BASE
 
 DM_LINK = "etc/systemd/system/display-manager.service"
@@ -357,10 +357,27 @@ def kernel_main(args, root=Path("/"), sh=None) -> int:
         return 1
     if copr and sh.run(f"dnf -y copr enable {copr}"):
         return _err("kernel", f"could not enable the COPR {copr}")
-    code = sh.run(f"dnf install{yes} {' '.join(pkgs)}")
+    nv = _nvidia_packages(sh, name)
+    code = sh.run(f"dnf install{yes}{' --allowerasing' if nv else ''} {' '.join(pkgs + nv)}")
     if code:
         return code
+    if nv:
+        _drop_other_module(sh, yes, name)
     return _boot_by_default(root, sh, name)
+
+
+def _nvidia_packages(sh, kernel) -> list:
+    """The NVIDIA driver and module for this kernel; nothing without an NVIDIA GPU."""
+    return gpu.nvidia_packages(gpu.nvidia(sh.out("lspci -nn")[1]), kernel)
+
+
+def _drop_other_module(sh, yes, kernel):
+    """Once the new module is in, remove the other kernel's family (they conflict)."""
+    other = ["akmod-nvidia", "akmod-nvidia-580xx"] if kernel == "zeta" else \
+        ["kernel-zeta-nvidia-open", "kernel-zeta-nvidia-580xx"]
+    old = [p for p in other if sh.out(f"rpm -q {p}")[0] == 0]
+    if old:
+        sh.run(f"dnf remove{yes} {' '.join(old)}")
 
 
 def _boot_by_default(root, sh, name) -> int:
@@ -420,9 +437,12 @@ def _zeta_kernel(root, sh, yes) -> int:
         pw = kernel_repo.mok_password()
         code = code or sh.run(f"dnf install{yes} akmods dkms") or \
             _apply(install.mok_request({"mok_password": pw}, ""), sh)
-    code = code or sh.run(f"dnf install{yes} {' '.join(KERNELS['zeta'][1])}")
+    nv = _nvidia_packages(sh, "zeta")
+    code = code or sh.run(f"dnf install{yes}{' --allowerasing' if nv else ''} {' '.join(KERNELS['zeta'][1] + nv)}")
     if code:
         return code
+    if nv:
+        _drop_other_module(sh, yes, "zeta")
     if not waiting:
         return _boot_by_default(root, sh, "zeta")
     # the Fedora kernel keeps booting until the key is enrolled; then the unit switches

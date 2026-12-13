@@ -159,3 +159,11 @@ def test_the_last_screen_shows_the_mok_password():
     assert "48151623" in text and "Enroll MOK" in text
     assert mok_notice(dict(cfg, secure_boot=False)) == ""
     assert mok_notice(dict(cfg, kernel="fedora")) == ""
+
+
+def test_the_installer_detects_the_nvidia_gpu(monkeypatch):
+    from zeta_installer import gpu
+    monkeypatch.setattr(gpu, "lspci", lambda: "01:00.0 VGA compatible controller [0300]: NVIDIA [10de:2684]\n")
+    assert Zeta().cfg["nvidia"] == "open"
+    monkeypatch.setattr(gpu, "lspci", lambda: "")
+    assert Zeta().cfg["nvidia"] is None

@@ -274,3 +274,18 @@ def test_dnf_copr_works_and_updates_keep_the_identity():
     assert writes["/mnt/zeta/etc/dnf/libdnf5-plugins/actions.d/zeta.actions"] == \
         "post_transaction:generic-release-common:in::/usr/bin/zeta refresh\n"
     assert any("libdnf5-plugin-actions" in x and "--installroot" in x for x in commands(c))
+
+
+def test_no_rpmfusion_no_nvidia():
+    from zeta_installer.app import nvidia_notice
+    cfg = dict(DEFAULTS, disk="/dev/vda", username="ana", password="x", kernel="fedora", nvidia="open")
+    assert "akmod-nvidia" in install.packages(dict(cfg, repos="both"))
+    assert "akmod-nvidia" in install.packages(dict(cfg, repos="rpmfusion"))
+    assert nvidia_notice(dict(cfg, repos="both")) == ""
+    for repos in ("flatpak", "none"):
+        pk = install.packages(dict(cfg, repos=repos))
+        assert not any("nvidia" in p for p in pk)
+        assert "NVIDIA driver not installed: RPM Fusion was not selected" in nvidia_notice(dict(cfg, repos=repos))
+    assert nvidia_notice(dict(cfg, repos="flatpak", nvidia=None)) == ""
+    z = install.packages(dict(cfg, kernel="zeta", repos="both", nvidia="580xx"))
+    assert "kernel-zeta-nvidia-580xx" in z and "akmod-nvidia-580xx" not in z

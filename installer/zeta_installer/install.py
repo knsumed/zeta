@@ -13,7 +13,7 @@ from pathlib import Path
 from shlex import quote as q
 from typing import Callable, Optional
 
-from . import branding, kernel_repo, rebrand
+from . import branding, gpu, kernel_repo, rebrand
 from .config import (DESKTOPS, DISPLAY_MANAGERS, GRAPHICAL_BASE, KERNELS, KEYMAPS, LANGUAGES, TIMEZONES, X11_BASE,
                      colors)
 
@@ -153,6 +153,8 @@ def packages(cfg) -> list:
     if cfg["boot_theme"] != "off":
         # Without the label plugin, plymouthd crashes as soon as it runs a script theme.
         pkgs += ["plymouth-plugin-script", "plymouth-plugin-label"]
+    if cfg["repos"] in ("both", "rpmfusion"):
+        pkgs += gpu.nvidia_packages(cfg.get("nvidia"), cfg["kernel"])
     pkgs += cfg["extra_packages"].split()
     return list(dict.fromkeys(pkgs))
 

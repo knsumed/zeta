@@ -52,7 +52,11 @@ The script embeds the installer in the kickstart, runs `livemedia-creator`, writ
 2. `dnf --installroot` installs the base system, with `generic-release` and `generic-logos` in place of Fedora's.
 3. Identity is written (os-release, logo, hostname, locale, keyboard, boot splash).
 4. Extra repositories are enabled (RPM Fusion, COPR for the chosen kernel or desktop).
-5. Inside the new system, dnf installs the kernel, the desktop and the extra packages.
+5. Inside the new system, dnf installs the kernel, the desktop and the extra packages. With an NVIDIA GPU (read
+   from `lspci -nn`; the NVIDIA one decides on hybrid laptops) and RPM Fusion selected, the matching driver comes
+   too: the open one, or 580xx for GPUs the open modules do not support, with the prebuilt `kernel-zeta-nvidia-*`
+   module on the Zeta kernel and `akmod-nvidia*` on the others. Without RPM Fusion nothing NVIDIA is installed,
+   and the last screen says so. `zeta kernel <name>` does the same when you switch kernel.
 6. Bootloader, accounts, snapshots, services. SELinux relabels on first boot.
 
 ## On the installed system: the zeta command

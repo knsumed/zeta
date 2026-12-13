@@ -348,3 +348,38 @@ def test_zeta_kernel_needs_grub(tmp_path, keys):
     sh = zeta_sh()
     assert tools.kernel_main(["zeta"], root=root, sh=sh) == 1
     assert not any(c.startswith("dnf") for c in sh.ran)
+
+
+LSPCI_4090 = "01:00.0 VGA compatible controller [0300]: NVIDIA Corporation AD102 [10de:2684] (rev a1)\n"
+
+
+def test_zeta_kernel_installs_nvidia_module(tmp_path, keys):
+    root = make_system(tmp_path)
+    (root / f"boot/vmlinuz-{ZKVER}").write_text("")
+    sh = zeta_sh(); sh.outs["lspci"] = LSPCI_4090
+    assert tools.kernel_main(["zeta", "-y"], root=root, sh=sh) == 0
+    inst = next(c for c in sh.ran if c.startswith("dnf install -y --allowerasing") and "kernel-zeta" in c)
+    assert "kernel-zeta-nvidia-open" in inst and "xorg-x11-drv-nvidia-cuda" in inst
+    assert sh.ran.index("dnf remove -y akmod-nvidia akmod-nvidia-580xx") > sh.ran.index(inst)
+    # the install fails: nothing is removed
+    root2 = make_system(tmp_path / "b")
+    sh = zeta_sh(codes={"dnf install": 1}); sh.outs["lspci"] = LSPCI_4090
+    assert tools.kernel_main(["zeta", "-y"], root=root2, sh=sh) == 1
+    assert not any("remove" in c for c in sh.ran)
+
+
+def test_other_kernel_installs_akmod_and_drops_the_zeta_module(tmp_path):
+    root = make_system(tmp_path)
+    (root / "boot/vmlinuz-6.18.9-200.lts.fc45.x86_64").write_text("")
+    sh = kernel_sh(); sh.outs["lspci"] = LSPCI_4090
+    assert tools.kernel_main(["lts", "-y"], root=root, sh=sh) == 0
+    assert "dnf install -y --allowerasing kernel-longterm xorg-x11-drv-nvidia xorg-x11-drv-nvidia-cuda akmod-nvidia" in sh.ran
+    assert "dnf remove -y kernel-zeta-nvidia-open kernel-zeta-nvidia-580xx" in sh.ran
+
+
+def test_kernel_without_nvidia_gpu_installs_nothing_extra(tmp_path):
+    root = make_system(tmp_path)
+    (root / "boot/vmlinuz-6.18.9-200.lts.fc45.x86_64").write_text("")
+    sh = kernel_sh()
+    assert tools.kernel_main(["lts", "-y"], root=root, sh=sh) == 0
+    assert "dnf install -y kernel-longterm" in sh.ran and not any("remove" in c for c in sh.ran)
