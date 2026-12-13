@@ -62,13 +62,17 @@ The script embeds the installer in the kickstart, runs `livemedia-creator`, writ
    from sysfs; the NVIDIA one decides on hybrid laptops) and RPM Fusion selected, the matching driver comes
    too: the open one, or 580xx for GPUs the open modules do not support, with the prebuilt `kernel-zeta-nvidia-*`
    module on the Zeta kernel and `akmod-nvidia*` on the others. Without RPM Fusion nothing NVIDIA is installed,
-   and the last screen says so. `zeta kernel <name>` does the same when you switch kernel.
+   and the last screen says so. On the Zeta kernel, if RPM Fusion no longer has the driver version its module
+   is built for, the install goes on without the driver and `zeta update` installs it once the module catches up.
+   `zeta kernel <name>` does the same when you switch kernel.
 6. Bootloader, accounts, snapshots, services. SELinux relabels on first boot.
 
-With the Zeta kernel, the Fedora kernel boots first. Without Secure Boot, that first boot makes the Zeta
-kernel the default from the next restart. Under Secure Boot, the first boot shows MokManager once, as Fedora does for
-akmods: Enroll MOK, Continue, Yes, then the password the installer's last screen gives. That one request
-holds the Zeta key and the akmods and DKMS keys; the Zeta kernel becomes the default once it is enrolled.
+Without Secure Boot, the Zeta kernel boots from the first boot. Under Secure Boot, the first boot shows MokManager
+once, as Fedora does for akmods: Enroll MOK, Continue, Yes, then the password the installer's last screen gives.
+That one request holds the Zeta key and the akmods and DKMS keys. The computer then starts on the Fedora kernel,
+which makes the Zeta kernel the default: one more restart and the Zeta kernel runs. With the Fedora kernel, an NVIDIA
+GPU and Secure Boot, the same screen enrols the akmods key (and the DKMS key, if DKMS is installed), so the NVIDIA
+driver loads.
 
 ## On the installed system: the zeta command
 

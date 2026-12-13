@@ -386,25 +386,39 @@ class Menu(Screen):
 
 
 def mok_notice(cfg) -> str:
-    """What to do at the first boot when the Zeta key waits for enrolment."""
-    if cfg.get("kernel") != "zeta" or not cfg.get("secure_boot"):
+    """What to do at the first boot when a Secure Boot key waits for enrolment."""
+    if not cfg.get("secure_boot"):
         return ""
-    return (f"Secure Boot: at the next boot a blue MokManager screen asks to enrol the Zeta key.\n"
-            f"Choose Enroll MOK, Continue, Yes, then type this password: {cfg['mok_password']}\n"
-            "Until then the Fedora kernel boots; the Zeta kernel takes over once the key is enrolled.")
+    steps = f"Choose Enroll MOK, Continue, Yes, then type this password: {cfg['mok_password']}\n"
+    if cfg.get("kernel") == "zeta":
+        return ("Secure Boot: at the next boot a blue MokManager screen asks to enrol the Zeta key.\n" + steps +
+                "The computer then starts on the Fedora kernel, which makes the Zeta kernel the default:\n"
+                "restart once more and the Zeta kernel runs from then on.")
+    if install.akmod_mok(cfg):
+        return ("Secure Boot: at the next boot a blue MokManager screen asks to enrol the key of the NVIDIA driver.\n"
+                + steps + "The NVIDIA driver loads once the key is enrolled.")
+    return ""
 
 
 def nvidia_notice(cfg) -> str:
     """What the last screen says about the NVIDIA driver, when it was not the plain install."""
+    kernel = cfg.get("kernel") or "fedora"
+    rpmfusion = cfg.get("repos") in ("both", "rpmfusion")
     if cfg.get("nvidia_unread"):
-        return "NVIDIA driver not checked: the PCI devices could not be read. zeta kernel zeta installs it later."
+        later = (f"zeta kernel {kernel} installs the driver later" if rpmfusion
+                 else f"enable RPM Fusion, then zeta kernel {kernel} installs the driver")
+        return f"NVIDIA driver not checked: the PCI devices could not be read. With an NVIDIA GPU, {later}."
     if cfg.get("nvidia") is None:
         if cfg.get("nvidia_seen"):
-            return "NVIDIA GPU too old for the drivers Zeta ships: the open-source driver (nouveau) is used."
+            # an id in neither list may be older than the drivers or newer than the lists: no telling which
+            return "NVIDIA GPU not known to this Zeta version: the open-source driver (nouveau) is used."
         return ""
-    if cfg["repos"] in ("both", "rpmfusion"):
-        return ""
-    return "NVIDIA driver not installed: RPM Fusion was not selected. Enable it later to get the driver."
+    if not rpmfusion:
+        return "NVIDIA driver not installed: RPM Fusion was not selected. Enable it later to get the driver."
+    if cfg.get("nvidia_later"):
+        return ("NVIDIA driver not installed yet: RPM Fusion no longer has the version the Zeta kernel's module\n"
+                "is built for. zeta update installs it once Zeta's kernel modules catch up.")
+    return ""
 
 
 class Run(Screen):
@@ -438,6 +452,7 @@ class Run(Screen):
         text = "Esc back to the menu   q quit"
         if ok and not self.app.dry_run:
             text = "r reboot   q quit"
+        self.app.cfg["nvidia_later"] = ok and not self.app.dry_run and install.nvidia_deferred()
         notice = "\n".join(n for n in (mok_notice(self.app.cfg), nvidia_notice(self.app.cfg)) if n)
         if ok and notice:
             log = self.query_one(RichLog)

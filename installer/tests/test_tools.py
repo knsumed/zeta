@@ -413,3 +413,21 @@ def test_old_nvidia_gpu_keeps_nouveau(tmp_path):
     sh = kernel_sh()
     assert tools.kernel_main(["lts", "-y"], root=root, sh=sh) == 0
     assert "dnf install -y kernel-longterm" in sh.ran and not any("nvidia" in c for c in sh.ran)
+
+
+def test_kernel_without_rpm_fusion_skips_the_driver(tmp_path, keys, capsys):
+    # xorg-x11-drv-nvidia and akmod-nvidia only exist in RPM Fusion: without it dnf refused the whole switch
+    root = with_gpu(make_system(tmp_path))
+    (root / "boot/vmlinuz-6.18.9-200.lts.fc45.x86_64").write_text("")
+    sh = kernel_sh(codes={"rpm -q rpmfusion-nonfree-release": 1})
+    assert tools.kernel_main(["lts", "-y"], root=root, sh=sh) == 0
+    assert "dnf install -y kernel-longterm" in sh.ran and not any("nvidia" in c for c in sh.ran)
+    assert "RPM Fusion" in capsys.readouterr().out
+    # zeta under Secure Boot: checked before the key is queued
+    root = with_gpu(make_system(tmp_path / "z"))
+    (root / f"boot/vmlinuz-{ZKVER}").write_text("")
+    sh = zeta_sh(sb="SecureBoot enabled", codes={"rpm -q rpmfusion-nonfree-release": 1})
+    assert tools.kernel_main(["zeta", "-y"], root=root, sh=sh) == 0
+    assert "dnf install -y kernel-zeta kernel-zeta-devel" in sh.ran and not any("nvidia" in c for c in sh.ran)
+    imp = next(i for i, c in enumerate(sh.ran) if c.startswith("mokutil --import"))
+    assert sh.ran.index("rpm -q rpmfusion-nonfree-release") < imp

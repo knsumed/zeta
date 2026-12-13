@@ -28,6 +28,10 @@ RELEASEVER_FILE = "/etc/zeta/releasever"
 KEEP_BRANDING = ("--exclude='fedora-release*' --exclude='fedora-logos*' "
                  "--exclude=plasma-setup --exclude=gnome-initial-setup --exclude='initial-setup*'")
 CA_ANCHORS = "/etc/pki/ca-trust/source/anchors"
+# On the live system: left by the install when RPM Fusion no longer has the driver version kernel-zeta's
+# module is built for, so the last screen can say the driver comes later.
+NVIDIA_LATER = "/tmp/zeta-nvidia-later"
+SYSCONFIG_KERNEL = "/etc/sysconfig/kernel"     # DEFAULTKERNEL: the kernel package whose updates stay the default
 
 
 @dataclass
@@ -159,7 +163,46 @@ def packages(cfg, versions: Optional[dict] = None) -> list:
         # kernel-zeta's module is built for one driver version: install that one, not RPM Fusion's newest
         pkgs += versionlock.pin(nv, cfg.get("nvidia"), versions) if cfg["kernel"] == "zeta" else nv
     pkgs += cfg["extra_packages"].split()
+    if akmod_mok(cfg):
+        pkgs.append("mokutil")
     return list(dict.fromkeys(pkgs))
+
+
+def akmod_mok(cfg) -> bool:
+    """Under Secure Boot without the Zeta kernel: an akmod (akmod-nvidia) signs its module with the
+    akmods key, which must be enrolled or lockdown refuses the module (with kernel-zeta, mok_request
+    enrols it anyway)."""
+    if not cfg.get("secure_boot") or cfg.get("kernel") == "zeta":
+        return False
+    nv = gpu.nvidia_packages(cfg.get("nvidia"), cfg.get("kernel", "")) if cfg.get("repos") in ("both", "rpmfusion") else []
+    return any(p.startswith("akmod-") for p in nv + cfg.get("extra_packages", "").split())
+
+
+def nvidia_pinned(cfg, versions: Optional[dict]) -> tuple:
+    """(packages, pinned name-version specs) of the NVIDIA driver held at kernel-zeta's version;
+    ([], []) when nothing is pinned (another kernel, no versions.json, no driver)."""
+    if cfg["kernel"] != "zeta" or cfg["repos"] not in ("both", "rpmfusion"):
+        return [], []
+    nv = gpu.nvidia_packages(cfg.get("nvidia"), "zeta")
+    pinned = versionlock.pin(nv, cfg.get("nvidia"), versions)
+    specs = [p for p in pinned if p not in nv]
+    return (pinned, specs) if specs else ([], [])
+
+
+def nvidia_when_available(pkgs: list, specs: list, r: str = ROOT) -> Cmd:
+    """Install the pinned driver only if RPM Fusion still has that exact version; never a newer one,
+    which kernel-zeta's module would not load with. Otherwise the install goes on without it."""
+    msg = ("RPM Fusion no longer has the NVIDIA driver version the Zeta kernel's module is built for: "
+           "no NVIDIA driver for now. zeta update installs it once Zeta's kernel modules catch up.")
+    return Cmd(f"rm -f {NVIDIA_LATER}; "
+               f"if [ \"$({versionlock.repoquery(specs, chroot(r))} | sort -u | wc -l)\" -eq {len(specs)} ]; "
+               f"then {chroot(r)}dnf -y install {KEEP_BRANDING} {' '.join(pkgs)}; "
+               f"else echo {q(msg)}; touch {NVIDIA_LATER}; fi")
+
+
+def nvidia_deferred() -> bool:
+    """True when the install left the NVIDIA driver for later (see nvidia_when_available)."""
+    return os.path.exists(NVIDIA_LATER)
 
 
 def chroot(r: str) -> str:
@@ -240,17 +283,26 @@ def zeta_kernel_repo(r: str = ROOT) -> list:
             Copy(str(kernel_repo.sb_cert()), f"{r}{kernel_repo.SB_CERT_PATH}")]
 
 
-def mok_request(cfg, r: str = ROOT) -> list:
+def mok_request(cfg, r: str = ROOT, zeta: bool = True) -> list:
     """Under Secure Boot: the Zeta key and the akmods and DKMS keys (NVIDIA, ZFS), enrolled in
     one request that the user confirms once in MokManager at the next boot.
+    Without the Zeta kernel (zeta=False, for akmod-nvidia): the akmods key, and the DKMS key in the
+    same request when DKMS is installed.
     The import runs inside the new system: kmodgenca's public_key.der is an absolute symlink."""
-    keys = " ".join((kernel_repo.SB_CERT_PATH, kernel_repo.AKMODS_CERT, kernel_repo.DKMS_CERT))
     hash_file = "/var/tmp/zeta-mok.hash"          # not /tmp: arch-chroot mounts a fresh one
-    return [Cmd(f"{chroot(r)}kmodgenca -a"),
-            Cmd(f"{chroot(r)}dkms generate_mok"),
-            Cmd(f"mokutil --generate-hash={cfg['mok_password']} > {r}{hash_file}"),
-            Cmd(f"{chroot(r)}mokutil --import {keys} --hash-file {hash_file}"),
-            Cmd(f"rm -f {r}{hash_file}")]
+    if zeta:
+        keys = " ".join((kernel_repo.SB_CERT_PATH, kernel_repo.AKMODS_CERT, kernel_repo.DKMS_CERT))
+        gen = [Cmd(f"{chroot(r)}kmodgenca -a"), Cmd(f"{chroot(r)}dkms generate_mok")]
+        imp = Cmd(f"{chroot(r)}mokutil --import {keys} --hash-file {hash_file}")
+    else:
+        dk = kernel_repo.DKMS_CERT
+        gen = [Cmd(f"{chroot(r)}kmodgenca -a"),
+               Cmd(f"{chroot(r)}sh -c 'if command -v dkms >/dev/null; then dkms generate_mok; fi'")]
+        imp = Cmd(f"{chroot(r)}sh -c 'mokutil --import {kernel_repo.AKMODS_CERT} $(test -e {dk} && echo {dk}) "
+                  f"--hash-file {hash_file}'")
+    return gen + [Cmd(f"mokutil --generate-hash={cfg['mok_password']} > {r}{hash_file}"),
+                  imp,
+                  Cmd(f"rm -f {r}{hash_file}")]
 
 
 def plan(cfg, releasever: Optional[str] = None) -> list:
@@ -377,8 +429,13 @@ def plan(cfg, releasever: Optional[str] = None) -> list:
     versions = None
     if cfg["kernel"] == "zeta" and cfg.get("nvidia") and cfg["repos"] in ("both", "rpmfusion"):
         versions = versionlock.fetch_url(rel)        # None offline: the plain names, `zeta hold` takes over
-    steps.append(Step("Kernel, desktop and packages (dnf)",
-                      [Cmd(f"{ch} dnf -y install {KEEP_BRANDING} {' '.join(packages(cfg, versions))}")]))
+    later, specs = nvidia_pinned(cfg, versions)
+    main = [p for p in packages(cfg, versions) if p not in later]
+    pkg_step = [Cmd(f"{ch} dnf -y install {KEEP_BRANDING} {' '.join(main)}")]
+    if later:
+        # the driver kernel-zeta's module is built for may have left RPM Fusion: the install goes on without it
+        pkg_step.append(nvidia_when_available(later, specs, r))
+    steps.append(Step("Kernel, desktop and packages (dnf)", pkg_step))
 
     # --- bootloader part 2 --------------------------------------------------
     post = []
@@ -394,8 +451,14 @@ def plan(cfg, releasever: Optional[str] = None) -> list:
             Cmd(f"efibootmgr -c -d /dev/$(lsblk -no PKNAME {q(efi)}) -p $(cat /sys/class/block/$(basename {q(efi)})/partition) "
                 f"-L {q(name)} -l '\\EFI\\fedora\\shimx64.efi'", may_fail=True),
         ]
-    if cfg["kernel"] == "zeta":
+    if cfg["kernel"] == "zeta" and cfg.get("secure_boot"):
+        # Fedora's kernel boots until the Zeta key is enrolled; then zeta-kernel-default.service switches
         post.append(Cmd(f"{ch} sh -c 'grubby --set-default \"$(ls /boot/vmlinuz-*.fc* | grep -v zeta | sort -V | tail -1)\"'"))
+    elif cfg["kernel"] == "zeta":
+        # nothing to enrol: kernel-zeta, with its NVIDIA module, boots from the first boot on
+        post += [Cmd(f"{ch} sh -c 'grubby --set-default \"$(ls /boot/vmlinuz-*.zeta.* | sort -V | tail -1)\"'"),
+                 # kernel-zeta updates keep the default entry (as zeta kernel zeta does)
+                 Write(f"{r}{SYSCONFIG_KERNEL}", "UPDATEDEFAULT=yes\nDEFAULTKERNEL=kernel-zeta-core\n")]
     post.append(Cmd(f"{ch} dracut --regenerate-all --force"))
     steps.append(Step("Bootloader", post))
 
@@ -429,6 +492,11 @@ def plan(cfg, releasever: Optional[str] = None) -> list:
                 Cmd(f"systemctl --root={r} enable {kernel_repo.SERVICE}")]
         if cfg.get("secure_boot"):
             fin += mok_request(cfg, r)
+        else:
+            fin.append(Write(f"{r}{kernel_repo.DONE_FLAG}", ""))      # already the default: nothing to activate
+    elif akmod_mok(cfg):
+        # akmod-nvidia signs its module with the akmods key: enrolled at the next boot, or no driver
+        fin += mok_request(cfg, r, zeta=False)
     if cfg["desktop"] != "none":
         fin += wallpaper(cfg)
     dm = display_manager(cfg)
@@ -480,6 +548,8 @@ def apply(a, log, dry_run: bool = False, title: str = "", run_cmd=None):
 def run(cfg, log: Callable[[str], None], progress: Callable[[int, int], None], dry_run: bool = True):
     """Execute the plan. In dry-run mode nothing is touched, the plan is only printed."""
     steps = plan(cfg)
+    if not dry_run:
+        Path(NVIDIA_LATER).unlink(missing_ok=True)        # from an earlier attempt in this live session
     total = sum(len(s.actions) for s in steps)
     done = 0
     for i, s in enumerate(steps, 1):

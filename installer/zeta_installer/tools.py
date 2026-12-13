@@ -86,6 +86,8 @@ def update_main(args, root=Path("/"), sh=None) -> int:
     versionlock.hold(root, sh, force=True, verbose=True)
     code = sh.run(f"dnf upgrade --refresh{yes}")
     failed = ["packages (dnf)"] if code else []
+    if code == 0 and rebrand._load(root).get("kernel") == "zeta" and _nvidia_catch_up(root, sh, yes):
+        failed.append("NVIDIA driver")
     if sh.has("flatpak") and sh.run(f"flatpak update{' -y --noninteractive' if yes else ''}"):
         failed.append("Flatpak apps")
     if sh.has("fwupdmgr"):
@@ -359,27 +361,72 @@ def kernel_main(args, root=Path("/"), sh=None) -> int:
     if copr and sh.run(f"dnf -y copr enable {copr}"):
         return _err("kernel", f"could not enable the COPR {copr}")
     nv = _nvidia_packages(root, name, sh)
-    code = sh.run(f"dnf install{yes}{' --allowerasing' if nv else ''} {' '.join(pkgs + nv)}")
-    if code:
-        return code
-    if nv:
-        _drop_other_module(sh, yes, name)
-    code = _boot_by_default(root, sh, name)
-    if code == 0:
-        versionlock.hold(root, sh, force=True, verbose=True)     # releases the holds: not kernel-zeta any more
+    # Not kernel-zeta any more: its holds go before dnf runs, or the newest akmod-nvidia cannot be
+    # resolved against a driver held at kernel-zeta's version. The state names the new kernel first,
+    # so the `zeta hold` dnf runs before the transaction keeps them released.
+    cfg = rebrand._load(root)
+    before = cfg.get("kernel")
+    cfg["kernel"] = name
+    _save(root, cfg)
+    versionlock.release(root)
+    code = 1
+    try:
+        code = sh.run(f"dnf install{yes}{' --allowerasing' if nv else ''} {' '.join(pkgs + nv)}")
+        if code == 0:
+            code = _boot_by_default(root, sh, name)
+        if code == 0 and nv:
+            _drop_other_module(sh, yes, name)      # only once the new kernel is the default
+    finally:
+        if code:
+            # back as it was: the previous kernel, and its holds if it was kernel-zeta
+            cfg = rebrand._load(root)
+            cfg["kernel"] = before
+            _save(root, cfg)
+            versionlock.hold(root, sh, force=True, verbose=True)
     return code
 
 
-def _nvidia_packages(root, kernel, sh=None) -> list:
-    """The NVIDIA driver and module for this kernel; nothing without a GPU they support."""
+def _nvidia_packages(root, kernel, sh) -> list:
+    """The NVIDIA driver and module for this kernel; nothing without a GPU they support, without
+    RPM Fusion, or when RPM Fusion no longer has the driver version kernel-zeta's module is built for."""
     ids = gpu.nvidia_ids(root / gpu.SYSFS.relative_to("/"))
     if ids is None:
         print("zeta kernel: could not read the PCI devices, the NVIDIA driver was not checked.", file=sys.stderr)
     family = gpu.nvidia(ids)
     pkgs = gpu.nvidia_packages(family, kernel)
+    if pkgs and sh.out("rpm -q rpmfusion-nonfree-release")[0] != 0:
+        print("zeta: RPM Fusion is not enabled, so the NVIDIA driver is not installed (nouveau stays). "
+              f"Enable RPM Fusion, then run zeta kernel {kernel} again.")
+        return []
     if kernel == "zeta" and family:
-        pkgs = versionlock.pin(pkgs, family, versionlock.published(root, sh))
+        pinned = versionlock.pin(pkgs, family, versionlock.published(root, sh))
+        specs = [p for p in pinned if p not in pkgs]
+        if specs:
+            code, out = sh.out(versionlock.repoquery(specs))
+            if code or not versionlock.available(specs, out):
+                version = specs[0].rsplit("-", 1)[1]
+                print(f"zeta: RPM Fusion no longer has NVIDIA driver {version}, the version the Zeta kernel's module "
+                      "is built for: no NVIDIA driver for now. zeta update installs it once Zeta's kernel modules "
+                      "catch up.")
+                return []
+        pkgs = pinned
     return pkgs
+
+
+def _nvidia_catch_up(root, sh, yes) -> int:
+    """On kernel-zeta, an NVIDIA GPU whose module is missing (its driver was not in RPM Fusion when
+    the kernel was installed): install it once the matching version is there."""
+    family = gpu.nvidia(gpu.nvidia_ids(root / gpu.SYSFS.relative_to("/")))
+    if not family or sh.out(f"rpm -q kernel-zeta-nvidia-{family}")[0] == 0:
+        return 0
+    nv = _nvidia_packages(root, "zeta", sh)
+    if not nv:
+        return 0
+    code = sh.run(f"dnf install{yes} --allowerasing {' '.join(nv)}")
+    if code == 0:
+        _drop_other_module(sh, yes, "zeta")
+        versionlock.hold(root, sh, force=True)
+    return code
 
 
 def _drop_other_module(sh, yes, kernel):
@@ -412,7 +459,7 @@ def _boot_by_default(root, sh, name) -> int:
     return 0
 
 
-SYSCONFIG_KERNEL = "/etc/sysconfig/kernel"
+SYSCONFIG_KERNEL = install.SYSCONFIG_KERNEL
 
 
 def _default_kernel_package(root, package):
@@ -445,13 +492,13 @@ def _zeta_kernel(root, sh, yes) -> int:
         return 1
     r = _r(root)
     code = _apply(install.zeta_kernel_repo(r), sh)
+    nv = _nvidia_packages(root, "zeta", sh)          # decided before any key is queued for enrolment
     waiting = _secure_boot(sh) and not _zeta_key_enrolled(sh)
     if waiting:
         # the akmods and DKMS keys go in the same request, so NVIDIA and ZFS load once it is confirmed
         pw = kernel_repo.mok_password()
         code = code or sh.run(f"dnf install{yes} akmods dkms") or \
             _apply(install.mok_request({"mok_password": pw}, ""), sh)
-    nv = _nvidia_packages(root, "zeta", sh)
     code = code or sh.run(f"dnf install{yes}{' --allowerasing' if nv else ''} {' '.join(KERNELS['zeta'][1] + nv)}")
     if code:
         return code

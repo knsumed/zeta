@@ -281,8 +281,8 @@ def test_driver_is_installed_at_the_published_version(tmp_path, keys, monkeypatc
     # the install plan fetches versions.json for a zeta + NVIDIA install and uses it
     monkeypatch.setattr(versionlock, "fetch_url", lambda rel: v)
     cmd = next(a.sh for s in install.plan(zeta, "45") for a in s.actions
-               if isinstance(a, install.Cmd) and "dnf -y install" in a.sh and "kernel-zeta" in a.sh)
-    assert "xorg-x11-drv-nvidia-620.85.02" in cmd
+               if isinstance(a, install.Cmd) and "dnf -y install" in a.sh and "kernel-zeta-nvidia" in a.sh)
+    assert "xorg-x11-drv-nvidia-620.85.02" in cmd and "dnf repoquery" in cmd     # only if RPM Fusion still has it
     monkeypatch.setattr(versionlock, "fetch_url", lambda rel: None)
     cmd = next(a.sh for s in install.plan(zeta, "45") for a in s.actions
                if isinstance(a, install.Cmd) and "dnf -y install" in a.sh and "kernel-zeta" in a.sh)
@@ -293,7 +293,7 @@ def test_zeta_kernel_installs_the_published_driver(tmp_path, keys):
     root = with_gpu(system(tmp_path, kernel="fedora"))
     (root / f"boot/vmlinuz-{ZKVER}").write_text("")
     sh = zeta_sh()
-    sh.outs.update({"rpm -E": "45\n", "rpm -qa": INSTALLED, "curl": json.dumps(GOOD)})
+    sh.outs.update({"rpm -E": "45\n", "rpm -qa": INSTALLED, "curl": json.dumps(GOOD), "dnf repoquery": AVAILABLE})
     assert tools.kernel_main(["zeta", "-y"], root=root, sh=sh) == 0
     inst = next(c for c in sh.ran if c.startswith("dnf install -y --allowerasing") and "kernel-zeta" in c)
     assert "xorg-x11-drv-nvidia-620.85.02 xorg-x11-drv-nvidia-cuda-620.85.02 kernel-zeta-nvidia-open" in inst
@@ -306,3 +306,84 @@ def test_zeta_kernel_installs_the_published_driver(tmp_path, keys):
     assert tools.kernel_main(["zeta", "-y"], root=root, sh=sh) == 0
     inst = next(c for c in sh.ran if c.startswith("dnf install -y --allowerasing") and "kernel-zeta" in c)
     assert "xorg-x11-drv-nvidia xorg-x11-drv-nvidia-cuda kernel-zeta-nvidia-open" in inst
+
+
+AVAILABLE = "xorg-x11-drv-nvidia-620.85.02\nxorg-x11-drv-nvidia-cuda-620.85.02\n"
+
+
+def test_zeta_kernel_skips_a_driver_rpm_fusion_no_longer_has(tmp_path, keys, capsys):
+    # RPM Fusion moved on and dropped the version kernel-zeta's module is built for
+    root = with_gpu(system(tmp_path, kernel="fedora"))
+    (root / f"boot/vmlinuz-{ZKVER}").write_text("")
+    sh = zeta_sh()
+    sh.outs.update({"rpm -E": "45\n", "rpm -qa": INSTALLED, "curl": json.dumps(GOOD), "dnf repoquery": ""})
+    assert tools.kernel_main(["zeta", "-y"], root=root, sh=sh) == 0
+    assert "dnf install -y kernel-zeta kernel-zeta-devel" in sh.ran
+    assert not any("nvidia" in c for c in sh.ran if c.startswith("dnf install"))    # no newer driver either
+    assert not any("remove" in c for c in sh.ran)
+    q = next(c for c in sh.ran if c.startswith("dnf repoquery"))
+    assert "xorg-x11-drv-nvidia-620.85.02" in q and "xorg-x11-drv-nvidia-cuda-620.85.02" in q
+    assert "zeta update" in capsys.readouterr().out
+    # only part of it: still nothing
+    sh = zeta_sh()
+    sh.outs.update({"rpm -E": "45\n", "rpm -qa": INSTALLED, "curl": json.dumps(GOOD),
+                    "dnf repoquery": "xorg-x11-drv-nvidia-620.85.02\n"})
+    assert tools.kernel_main(["zeta", "-y"], root=root, sh=sh) == 0
+    assert not any("nvidia" in c for c in sh.ran if c.startswith("dnf install"))
+
+
+def test_update_installs_the_driver_once_it_is_available(tmp_path, keys):
+    root = with_gpu(system(tmp_path, kernel="zeta"))
+    sh = shell()
+    sh.codes["rpm -q kernel-zeta-nvidia-open"] = 1
+    sh.outs["dnf repoquery"] = AVAILABLE
+    assert tools.update_main(["-y"], root=root, sh=sh) == 0
+    inst = "dnf install -y --allowerasing xorg-x11-drv-nvidia-620.85.02 xorg-x11-drv-nvidia-cuda-620.85.02 " \
+           "kernel-zeta-nvidia-open"
+    assert inst in sh.ran and sh.ran.index(inst) > sh.ran.index("dnf upgrade --refresh -y")
+    # still missing upstream: nothing installed, the update succeeds
+    sh = shell()
+    sh.codes["rpm -q kernel-zeta-nvidia-open"] = 1
+    assert tools.update_main(["-y"], root=root, sh=sh) == 0
+    assert not any(c.startswith("dnf install") for c in sh.ran)
+    # the module is there already, or another kernel: nothing to do
+    for r, k in ((root, "zeta"), (with_gpu(system(tmp_path / "f", kernel="fedora")), "fedora")):
+        sh = shell()
+        sh.outs["dnf repoquery"] = AVAILABLE
+        assert tools.update_main(["-y"], root=r, sh=sh) == 0
+        assert not any(c.startswith("dnf install") for c in sh.ran)
+
+
+def test_leaving_kernel_zeta_releases_the_holds_before_dnf(tmp_path):
+    from tests.test_tools import kernel_sh
+    held = versionlock.rewrite(USER_LOCK, [("xorg-x11-drv-nvidia", "3", "620.85.02"), ("zfs", "0", "2.4.5")])
+    seen = {}
+
+    def hooked(root, **codes):
+        base = kernel_sh(codes=codes)
+
+        class Hooked(FakeShell):
+            def run(self, cmd):
+                if cmd.startswith("dnf install") and "kernel-longterm" in cmd:
+                    versionlock.hold(root, self, force=True)          # what dnf's pre_base_setup hook runs
+                    seen["lock"] = (root / LOCK).read_text()
+                return super().run(cmd)
+        return Hooked(out=dict(base.outs, **{"rpm -E": "45\n", "rpm -qa": INSTALLED, "curl": json.dumps(GOOD)}),
+                      codes=codes)
+
+    root = with_gpu(system(tmp_path, kernel="zeta", lock=held))
+    (root / "boot/vmlinuz-6.18.9-200.lts.fc45.x86_64").write_text("")
+    sh = hooked(root)
+    assert tools.kernel_main(["lts", "-y"], root=root, sh=sh) == 0
+    assert "zeta:" not in seen["lock"]                       # the newest akmod-nvidia can be resolved
+    assert list(entries(root)) == ["htop"] and state(root)["kernel"] == "lts"
+    # the install fails: still kernel-zeta, still held, as before
+    root = with_gpu(system(tmp_path / "fail", kernel="zeta", lock=held))
+    sh = hooked(root, **{"dnf install": 1})
+    assert tools.kernel_main(["lts", "-y"], root=root, sh=sh) == 1
+    assert state(root)["kernel"] == "zeta"
+    assert entries(root)["xorg-x11-drv-nvidia"][0] == "3:620.85.02" and "htop" in entries(root)
+    # no kernel of it in /boot afterwards: the same
+    root = with_gpu(system(tmp_path / "noboot", kernel="zeta", lock=held))
+    assert tools.kernel_main(["lts", "-y"], root=root, sh=hooked(root)) == 2
+    assert state(root)["kernel"] == "zeta" and entries(root)["zfs"][0] == "0:2.4.5"

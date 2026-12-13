@@ -80,6 +80,17 @@ def pin(pkgs: list, nvidia: Optional[str], target: Optional[dict]) -> list:
     return [f"{p}-{version}" if p in LOCKED[family] else p for p in pkgs]
 
 
+def repoquery(specs: list, prefix: str = "") -> str:
+    """dnf command printing name-version of each spec the repositories have (one line each, nothing
+    for a missing one; dnf exits 0 either way)."""
+    return f"{prefix}dnf repoquery -q --available --qf '%{{name}}-%{{version}}\\n' {' '.join(specs)}"
+
+
+def available(specs: list, out: str) -> bool:
+    """From repoquery's output: every pinned name-version is there."""
+    return set(specs) <= set(out.split())
+
+
 def fetch_url(rel: str) -> Optional[dict]:
     """versions.json for the installer (no Shell around it); None when unreachable or garbled."""
     try:

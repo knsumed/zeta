@@ -116,7 +116,7 @@ def test_zeta_kernel_needs_the_published_keys(tmp_path, monkeypatch):
 
 def test_fedora_stays_default_until_the_key_is_enrolled(zeta_keys):
     from zeta_installer import kernel_repo
-    c = cfg(kernel="zeta")
+    c = cfg(kernel="zeta", secure_boot=True, mok_password="48151623")
     unit = writes_of(c)["/mnt/zeta/etc/systemd/system/zeta-kernel-default.service"]
     assert "ConditionPathExists=!/var/lib/zeta/kernel-default-done" in unit
     assert "ExecStart=/usr/bin/zeta kernel --activate" in unit
@@ -308,5 +308,149 @@ def test_nvidia_notices():
     from zeta_installer.app import nvidia_notice
     base = dict(DEFAULTS, nvidia=None, nvidia_seen=False, nvidia_unread=False)
     assert nvidia_notice(base) == ""
-    assert "too old" in nvidia_notice(dict(base, nvidia_seen=True)) and "nouveau" in nvidia_notice(dict(base, nvidia_seen=True))
+    assert "not known" in nvidia_notice(dict(base, nvidia_seen=True)) and "nouveau" in nvidia_notice(dict(base, nvidia_seen=True))
     assert "not checked" in nvidia_notice(dict(base, nvidia_unread=True))
+
+
+# --- final review fixes ------------------------------------------------------------------
+
+def test_akmod_under_secure_boot_enrols_the_akmods_key(zeta_keys):
+    # Fedora's kernel with NVIDIA and RPM Fusion: akmod-nvidia signs its module with the akmods key;
+    # without that key enrolled, lockdown refuses nvidia.ko and nouveau is blacklisted (black screen)
+    from zeta_installer import kernel_repo
+    from zeta_installer.app import mok_notice
+    for kernel in ("fedora", "lts"):
+        c = cfg(kernel=kernel, secure_boot=True, nvidia="open", repos="both", mok_password="48151623")
+        pk = install.packages(c)
+        assert "akmod-nvidia" in pk and "mokutil" in pk
+        cmds = commands(c)
+        imports = [x for x in cmds if "mokutil --import" in x]
+        assert len(imports) == 1                                      # one request for every key
+        assert imports[0].startswith("arch-chroot /mnt/zeta ")
+        assert kernel_repo.AKMODS_CERT in imports[0] and kernel_repo.DKMS_CERT in imports[0]
+        assert kernel_repo.SB_CERT_PATH not in imports[0]            # no Zeta kernel, no Zeta key
+        assert "--hash-file /var/tmp/zeta-mok.hash" in imports[0]
+        gen = next(i for i, x in enumerate(cmds) if x.endswith("kmodgenca -a"))
+        dnf = next(i for i, x in enumerate(cmds) if "dnf -y install" in x and "akmod-nvidia" in x)
+        assert dnf < gen < cmds.index(imports[0]) < cmds.index("rm -f /mnt/zeta/var/tmp/zeta-mok.hash")
+        assert "mokutil --generate-hash=48151623 > /mnt/zeta/var/tmp/zeta-mok.hash" in cmds
+        text = mok_notice(c)
+        assert "48151623" in text and "Enroll MOK" in text and "NVIDIA" in text
+        for off in (dict(c, secure_boot=False), dict(c, nvidia=None), dict(c, repos="flatpak")):
+            assert not any("mokutil --import" in x for x in commands(off))
+            assert mok_notice(off) == ""
+    # an akmod asked for by hand needs the key just the same
+    c = cfg(secure_boot=True, nvidia=None, extra_packages="akmod-v4l2loopback", mok_password="1")
+    assert sum("mokutil --import" in x for x in commands(c)) == 1 and mok_notice(c)
+
+
+def test_akmod_mok_request_takes_the_dkms_key_only_when_dkms_is_there(tmp_path):
+    # the DKMS key goes in the same request when DKMS is installed (zfs-dkms pulls it in)
+    import subprocess
+    from zeta_installer import kernel_repo
+    acts = install.mok_request({"mok_password": "1"}, "", zeta=False)
+    gen = [a.sh for a in acts if "dkms" in a.sh and "generate_mok" in a.sh][0]
+    imp = [a.sh for a in acts if "mokutil --import" in a.sh][0]
+    root = tmp_path / "sys"
+    for dkms in (False, True):
+        bin_ = tmp_path / f"bin{dkms}"
+        bin_.mkdir()
+        log = tmp_path / f"log{dkms}"
+        for prog in ("mokutil", "dkms") if dkms else ("mokutil",):
+            (bin_ / prog).write_text(f"#!/bin/sh\necho {prog} \"$@\" >> {log}\n")
+            (bin_ / prog).chmod(0o755)
+        if dkms:
+            (root / kernel_repo.DKMS_CERT.lstrip("/")).parent.mkdir(parents=True, exist_ok=True)
+        path = f"{bin_}:/usr/bin:/bin"
+        for sh in (gen, imp):
+            sh = sh.replace(kernel_repo.DKMS_CERT, str(root) + kernel_repo.DKMS_CERT)
+            if dkms and "generate_mok" in sh:
+                (root / kernel_repo.DKMS_CERT.lstrip("/")).write_text("key")
+            assert subprocess.run(["bash", "-o", "pipefail", "-c", sh], env={"PATH": path}).returncode == 0
+        ran = log.read_text()
+        assert ("dkms generate_mok" in ran) == dkms
+        assert (str(root) + kernel_repo.DKMS_CERT in ran) == dkms
+        assert f"mokutil --import {kernel_repo.AKMODS_CERT}" in ran
+
+
+def test_zeta_kernel_without_secure_boot_boots_it_from_the_first_boot(zeta_keys):
+    # nothing to enrol: kernel-zeta (with its NVIDIA module) is the default at once, no second boot
+    from zeta_installer import kernel_repo
+    from zeta_installer.app import mok_notice
+    c = cfg(kernel="zeta", secure_boot=False)
+    cmds = commands(c)
+    sets = [x for x in cmds if "grubby --set-default" in x]
+    assert len(sets) == 1 and "grep -v zeta" not in sets[0] and "zeta" in sets[0]
+    assert sets[0].startswith("arch-chroot /mnt/zeta sh -c ")
+    assert cmds.index(sets[0]) > next(i for i, x in enumerate(cmds) if "grub2-mkconfig" in x)
+    w = writes_of(c)
+    assert f"/mnt/zeta{kernel_repo.DONE_FLAG}" in w                 # zeta kernel --activate has nothing to do
+    assert "DEFAULTKERNEL=kernel-zeta-core" in w["/mnt/zeta/etc/sysconfig/kernel"]
+    assert mok_notice(c) == ""
+    # under Secure Boot the Fedora kernel stays the default until the key is enrolled
+    sb = cfg(kernel="zeta", secure_boot=True, mok_password="48151623")
+    assert f"/mnt/zeta{kernel_repo.DONE_FLAG}" not in writes_of(sb)
+    assert "/mnt/zeta/etc/sysconfig/kernel" not in writes_of(sb)
+    text = mok_notice(sb)
+    assert "48151623" in text and "restart once more" in text and "Zeta kernel" in text
+
+
+def test_pinned_driver_missing_from_rpm_fusion_does_not_fail_the_install(zeta_keys, monkeypatch, tmp_path):
+    import subprocess
+    from zeta_installer import versionlock
+    monkeypatch.setattr(versionlock, "fetch_url", lambda rel: {"nvidia": "620.85.02", "zfs": "2.4.5"})
+    monkeypatch.setattr(install, "NVIDIA_LATER", str(tmp_path / "nvidia-later"))
+    c = cfg(kernel="zeta", nvidia="open", repos="both")
+    cmds = commands(c)
+    main = next(x for x in cmds if "dnf -y install" in x and "kernel-zeta" in x and "repoquery" not in x)
+    assert "nvidia" not in main                                     # the system installs whatever happens
+    nv = [x for x in cmds if "dnf repoquery" in x]
+    assert len(nv) == 1 and cmds.index(nv[0]) > cmds.index(main)
+    assert "xorg-x11-drv-nvidia-620.85.02" in nv[0] and "kernel-zeta-nvidia-open" in nv[0]
+    # run it against a fake arch-chroot: dnf repoquery answers what the repositories have
+    bin_ = tmp_path / "bin"
+    bin_.mkdir()
+    log = tmp_path / "log"
+    (bin_ / "arch-chroot").write_text(
+        f"#!/bin/bash\nshift\nif [ \"$2\" = repoquery ]; then printf \"$AVAILABLE\"; else echo \"$@\" >> {log}; fi\n")
+    (bin_ / "arch-chroot").chmod(0o755)
+    env = {"PATH": f"{bin_}:/usr/bin:/bin"}
+    for available, installed in (("xorg-x11-drv-nvidia-620.85.02\\nxorg-x11-drv-nvidia-cuda-620.85.02\\n", True),
+                                 ("xorg-x11-drv-nvidia-cuda-620.85.02\\n", False), ("", False)):
+        log.write_text("")
+        r = subprocess.run(["bash", "-o", "pipefail", "-c", nv[0]], env=dict(env, AVAILABLE=available))
+        assert r.returncode == 0
+        ran = log.read_text()
+        assert ("dnf -y install" in ran and "xorg-x11-drv-nvidia-620.85.02" in ran) == installed
+        assert install.nvidia_deferred() == (not installed)
+        assert "nvidia" not in ran or installed                    # never a newer, mismatched driver
+    # versions.json unreachable: the plain names, as before (zeta hold takes over)
+    monkeypatch.setattr(versionlock, "fetch_url", lambda rel: None)
+    cmds = commands(c)
+    assert not any("dnf repoquery" in x for x in cmds)
+    assert any("dnf -y install" in x and "kernel-zeta-nvidia-open" in x for x in cmds)
+
+
+def test_nvidia_notices_match_the_case():
+    from zeta_installer.app import nvidia_notice
+    base = dict(DEFAULTS, nvidia=None, nvidia_seen=False, nvidia_unread=False)
+    # an id in neither list may be too old or newer than the lists: say only what is known
+    seen = nvidia_notice(dict(base, nvidia_seen=True))
+    assert "not known to this Zeta version" in seen and "nouveau" in seen and "too old" not in seen
+    unread = dict(base, nvidia_unread=True)
+    assert "zeta kernel fedora" in nvidia_notice(dict(unread, kernel="fedora", repos="both"))
+    assert "zeta kernel zeta" not in nvidia_notice(dict(unread, kernel="fedora", repos="both"))
+    assert "zeta kernel zeta" in nvidia_notice(dict(unread, kernel="zeta", repos="rpmfusion"))
+    off = nvidia_notice(dict(unread, kernel="zeta", repos="none"))
+    assert "RPM Fusion" in off
+    later = nvidia_notice(dict(base, nvidia="open", kernel="zeta", repos="both", nvidia_later=True))
+    assert "zeta update" in later and "not installed" in later
+
+
+def test_a_new_install_forgets_an_earlier_driver_note(tmp_path, monkeypatch):
+    marker = tmp_path / "nvidia-later"
+    marker.write_text("")
+    monkeypatch.setattr(install, "NVIDIA_LATER", str(marker))
+    monkeypatch.setattr(install, "plan", lambda c: [])
+    install.run(cfg(), lambda m: None, lambda a, b: None, dry_run=False)
+    assert not install.nvidia_deferred()
