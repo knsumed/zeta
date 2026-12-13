@@ -104,7 +104,10 @@ jobs:
               cp /src/kernel/kernel-zeta.spec $T/SPECS/
               cp /src/kernel/zeta.config /src/kernel/logo/*.ppm /src/kernel/patches/*.patch $T/SOURCES/
               cd $T/SPECS
-              spectool -g -R kernel-zeta.spec
+              # GitHub and mirrors sometimes answer 429 (too many requests): try again with a growing wait
+              for i in 1 2 3 4 5 6; do spectool -g -R kernel-zeta.spec && break
+                [ $i = 6 ] && { echo "sources: download failed 6 times" >&2; exit 1; }
+                echo "sources: download failed, retry in $((i*60)) s" >&2; sleep $((i*60)); done
               dnf -y -q builddep kernel-zeta.spec >/dev/null
               rpmbuild -bb --define "_sb_key /keys/sb.key" --define "_sb_cert /keys/sb.crt" kernel-zeta.spec > /out/build.log 2>&1 \
                 || { tail -100 /out/build.log; exit 1; }
