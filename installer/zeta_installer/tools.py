@@ -83,7 +83,7 @@ def update_main(args, root=Path("/"), sh=None) -> int:
                            "--print-number --description 'zeta update'")
         pre = out.strip() if code == 0 and out.strip().isdigit() else None
         print(f"Snapshot {pre} taken before the update." if pre else "zeta update: no snapshot (snapper failed)")
-    _hold_userspace(root, sh)
+    versionlock.hold(root, sh, force=True, verbose=True)
     code = sh.run(f"dnf upgrade --refresh{yes}")
     failed = ["packages (dnf)"] if code else []
     if sh.has("flatpak") and sh.run(f"flatpak update{' -y --noninteractive' if yes else ''}"):
@@ -105,30 +105,6 @@ def update_main(args, root=Path("/"), sh=None) -> int:
     else:
         print("Everything is up to date.")
     return 0
-
-
-def _hold_userspace(root, sh):
-    """With kernel-zeta, keep the NVIDIA and ZFS userspace at the versions its modules were built
-    for. Nothing here may stop the update: without versions.json the hold stays as it is."""
-    if rebrand._load(root).get("kernel") != "zeta":
-        return
-    rel = sh.out("rpm -E %fedora")[1].strip()
-    target = versionlock.fetch(sh, rel) if rel.isdigit() else None
-    if not target:
-        print("zeta update: the versions kernel-zeta was built for are not available now, "
-              "NVIDIA and ZFS holds stay as they are.")
-        return
-    code, out = sh.out("rpm -qa --qf '%{NAME}\\n'")
-    installed = set(out.split()) if code == 0 else set()
-    cmds = versionlock.lock_commands(target, installed)
-    if not cmds:
-        return
-    if sh.out(f"rpm -q {versionlock.PLUGIN}")[0] and sh.run(f"dnf -y install {versionlock.PLUGIN}"):
-        return
-    for c in cmds:
-        sh.run(c)
-    print(f"Holding {versionlock.describe(target, installed)}: kernel-zeta's modules are built for exactly "
-          "these versions, a newer driver would not load with them.")
 
 
 # --- zeta desktop ---------------------------------------------------------------------
@@ -388,7 +364,10 @@ def kernel_main(args, root=Path("/"), sh=None) -> int:
         return code
     if nv:
         _drop_other_module(sh, yes, name)
-    return _boot_by_default(root, sh, name)
+    code = _boot_by_default(root, sh, name)
+    if code == 0:
+        versionlock.hold(root, sh, force=True, verbose=True)     # releases the holds: not kernel-zeta any more
+    return code
 
 
 def _nvidia_packages(root, kernel) -> list:
@@ -472,13 +451,20 @@ def _zeta_kernel(root, sh, yes) -> int:
     if nv:
         _drop_other_module(sh, yes, "zeta")
     if not waiting:
-        return _boot_by_default(root, sh, "zeta")
+        code = _boot_by_default(root, sh, "zeta")
+        if code == 0:
+            versionlock.hold(root, sh, force=True, verbose=True)
+        return code
     # the Fedora kernel keeps booting until the key is enrolled; then the unit switches
     rebrand._write(root, f"/etc/systemd/system/{kernel_repo.SERVICE}", kernel_repo.service())
     flag = root / kernel_repo.DONE_FLAG.lstrip("/")
     if flag.exists():
         flag.unlink()
     sh.run(f"systemctl enable {kernel_repo.SERVICE}")
+    cfg = rebrand._load(root)
+    cfg["kernel"] = "zeta"          # its modules are in: the driver is held at their version from now on
+    _save(root, cfg)
+    versionlock.hold(root, sh, force=True, verbose=True)
     print("The Zeta kernel is installed. Secure Boot needs its key first: restart, and on the blue\n"
           f"MokManager screen choose Enroll MOK, Continue, Yes, then type this password: {pw}\n"
           "The Zeta kernel boots by default from the restart after that.")
@@ -500,4 +486,4 @@ def activate(root: Path, sh) -> int:
     return code
 
 
-COMMANDS = {"update": update_main, "desktop": desktop_main, "theme": theme_main, "kernel": kernel_main}
+COMMANDS = {"hold": versionlock.hold_main, "update": update_main, "desktop": desktop_main, "theme": theme_main, "kernel": kernel_main}

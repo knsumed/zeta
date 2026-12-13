@@ -259,7 +259,7 @@ def test_zeta_kernel_writes_its_repository_and_boots_it(tmp_path, keys):
     assert (root / kernel_repo.SB_CERT_PATH.lstrip("/")).read_bytes() == b"cert"
     assert not any("copr" in c for c in sh.ran)
     assert "dnf install -y kernel-zeta kernel-zeta-devel" in sh.ran
-    assert sh.ran[-1] == f"grubby --set-default /boot/vmlinuz-{ZKVER}"
+    assert [c for c in sh.ran if not c.startswith(("rpm -E", "curl", "rpm -qa"))][-1] == f"grubby --set-default /boot/vmlinuz-{ZKVER}"
     assert state(root)["kernel"] == "zeta"
 
 
@@ -302,7 +302,7 @@ def test_zeta_kernel_under_secure_boot_with_the_key_enrolled(tmp_path, keys):
     sh = zeta_sh(sb="SecureBoot enabled", enrolled=True)
     assert tools.kernel_main(["zeta", "-y"], root=root, sh=sh) == 0
     assert not any(c.startswith("mokutil --import") for c in sh.ran)
-    assert sh.ran[-1] == f"grubby --set-default /boot/vmlinuz-{ZKVER}"
+    assert [c for c in sh.ran if not c.startswith(("rpm -E", "curl", "rpm -qa"))][-1] == f"grubby --set-default /boot/vmlinuz-{ZKVER}"
 
 
 def test_activate_switches_once_the_key_is_enrolled(tmp_path, keys):
