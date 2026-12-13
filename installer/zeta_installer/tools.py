@@ -10,7 +10,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from . import branding, gpu, install, kernel_repo, rebrand
+from . import branding, gpu, install, kernel_repo, rebrand, versionlock
 from .config import DESKTOPS, DISPLAY_MANAGERS, GRAPHICAL_BASE, KERNELS, THEMES, X11_BASE
 
 DM_LINK = "etc/systemd/system/display-manager.service"
@@ -83,6 +83,7 @@ def update_main(args, root=Path("/"), sh=None) -> int:
                            "--print-number --description 'zeta update'")
         pre = out.strip() if code == 0 and out.strip().isdigit() else None
         print(f"Snapshot {pre} taken before the update." if pre else "zeta update: no snapshot (snapper failed)")
+    _hold_userspace(root, sh)
     code = sh.run(f"dnf upgrade --refresh{yes}")
     failed = ["packages (dnf)"] if code else []
     if sh.has("flatpak") and sh.run(f"flatpak update{' -y --noninteractive' if yes else ''}"):
@@ -104,6 +105,30 @@ def update_main(args, root=Path("/"), sh=None) -> int:
     else:
         print("Everything is up to date.")
     return 0
+
+
+def _hold_userspace(root, sh):
+    """With kernel-zeta, keep the NVIDIA and ZFS userspace at the versions its modules were built
+    for. Nothing here may stop the update: without versions.json the hold stays as it is."""
+    if rebrand._load(root).get("kernel") != "zeta":
+        return
+    rel = sh.out("rpm -E %fedora")[1].strip()
+    target = versionlock.fetch(sh, rel) if rel.isdigit() else None
+    if not target:
+        print("zeta update: the versions kernel-zeta was built for are not available now, "
+              "NVIDIA and ZFS holds stay as they are.")
+        return
+    code, out = sh.out("rpm -qa --qf '%{NAME}\\n'")
+    installed = set(out.split()) if code == 0 else set()
+    cmds = versionlock.lock_commands(target, installed)
+    if not cmds:
+        return
+    if sh.out(f"rpm -q {versionlock.PLUGIN}")[0] and sh.run(f"dnf -y install {versionlock.PLUGIN}"):
+        return
+    for c in cmds:
+        sh.run(c)
+    print(f"Holding {versionlock.describe(target, installed)}: kernel-zeta's modules are built for exactly "
+          "these versions, a newer driver would not load with them.")
 
 
 # --- zeta desktop ---------------------------------------------------------------------

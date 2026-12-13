@@ -13,7 +13,7 @@ from pathlib import Path
 from shlex import quote as q
 from typing import Callable, Optional
 
-from . import branding, gpu, kernel_repo, rebrand
+from . import branding, gpu, kernel_repo, rebrand, versionlock
 from .config import (DESKTOPS, DISPLAY_MANAGERS, GRAPHICAL_BASE, KERNELS, KEYMAPS, LANGUAGES, TIMEZONES, X11_BASE,
                      colors)
 
@@ -155,8 +155,15 @@ def packages(cfg) -> list:
         pkgs += ["plymouth-plugin-script", "plymouth-plugin-label"]
     if cfg["repos"] in ("both", "rpmfusion"):
         pkgs += gpu.nvidia_packages(cfg.get("nvidia"), cfg["kernel"])
+        if holds_nvidia(cfg):
+            pkgs.append(versionlock.PLUGIN)
     pkgs += cfg["extra_packages"].split()
     return list(dict.fromkeys(pkgs))
+
+
+def holds_nvidia(cfg) -> bool:
+    """kernel-zeta's NVIDIA module is built for one driver version: the driver is held there."""
+    return cfg["kernel"] == "zeta" and bool(cfg.get("nvidia")) and cfg["repos"] in ("both", "rpmfusion")
 
 
 def chroot(r: str) -> str:
@@ -367,6 +374,12 @@ def plan(cfg, releasever: Optional[str] = None) -> list:
                Cmd(f"{ch} bootctl install --esp-path=/boot/efi")]
     steps.append(Step("Boot preparation", pre))
     steps.append(Step("Kernel, desktop and packages (dnf)", [Cmd(f"{ch} dnf -y install {KEEP_BRANDING} {' '.join(packages(cfg))}")]))
+
+    if holds_nvidia(cfg):
+        # best effort: offline or not yet published, `zeta update` takes over the hold later
+        lock = versionlock.install_commands(versionlock.fetch_url(rel), cfg["nvidia"], f"{ch} ")
+        if lock:
+            steps.append(Step("Hold the NVIDIA driver at kernel-zeta's version", [Cmd(c, may_fail=True) for c in lock]))
 
     # --- bootloader part 2 --------------------------------------------------
     post = []
