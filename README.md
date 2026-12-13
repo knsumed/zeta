@@ -8,7 +8,12 @@ A Fedora-based distro with an archinstall-style installer that runs in the tty.
   downloaded during the install.
 - **19 questions**, each answered by picking from a list or typing a value.
 - **Black and white only**, white on black or black on white.
-- **Kernels**: Fedora, LTS, CachyOS, Xanmod (the last three from COPR, Secure Boot off).
+- **Kernels**: Zeta (the CachyOS kernel built and signed for Zeta, x86-64-v3 CPUs; see `kernel/`), Fedora,
+  LTS, CachyOS, Xanmod (the last three from COPR, Secure Boot off).
+- **NVIDIA and ZFS on the Zeta kernel**: its NVIDIA modules (open, and 580xx for older GPUs) and OpenZFS
+  modules are built with it and signed with its build key, so they load under Secure Boot with no key
+  of their own. The NVIDIA driver is installed when the machine has an NVIDIA GPU and RPM Fusion is chosen; ZFS when you install
+  OpenZFS's `zfs` package, which takes `kernel-zeta-zfs` for its module.
 
 ![menu](docs/screenshots/dark-2-menu.png)
 
@@ -23,6 +28,7 @@ A Fedora-based distro with an archinstall-style installer that runs in the tty.
 | `tools/make_logo.py` | Regenerates the ASCII logo (jp2a) and the boot PNGs from the source picture |
 | `tools/screenshots.py` | Regenerates `docs/screenshots/` |
 | `site/` | The website: static HTML and one stylesheet, no build step |
+| `tools/vm-test.md`, `tools/vm-install.py` | How the Zeta kernel, NVIDIA and ZFS were checked end to end in a VM, with and without Secure Boot, and the unattended test install it uses |
 
 ## Try the installer (dry run, touches nothing)
 
@@ -59,6 +65,11 @@ The script embeds the installer in the kickstart, runs `livemedia-creator`, writ
    and the last screen says so. `zeta kernel <name>` does the same when you switch kernel.
 6. Bootloader, accounts, snapshots, services. SELinux relabels on first boot.
 
+With the Zeta kernel, the Fedora kernel boots first. Without Secure Boot, that first boot makes the Zeta
+kernel the default from the next restart. Under Secure Boot, the first boot shows MokManager once, as Fedora does for
+akmods: Enroll MOK, Continue, Yes, then the password the installer's last screen gives. That one request
+holds the Zeta key and the akmods and DKMS keys; the Zeta kernel becomes the default once it is enrolled.
+
 ## On the installed system: the zeta command
 
 | Command | What it does |
@@ -69,6 +80,7 @@ The script embeds the installer in the kickstart, runs `livemedia-creator`, writ
 | `zeta theme [dark\|light]` | white on black or black on white: wallpaper, login, lock screen, boot splash, GRUB, the open session |
 | `zeta kernel [list]` / `zeta kernel NAME [--force]` | install zeta (the signed CachyOS kernel, see `kernel/`), fedora, lts, cachyos or xanmod and boot it by default (COPR kernels refuse Secure Boot unless `--force`) |
 | `zeta logo [SIZE]` | logo size (also `zeta-logo`) |
+| `zeta hold` | dnf runs it before each command: with the Zeta kernel, the NVIDIA and ZFS userspace stay at the versions its modules were built for |
 | `zeta refresh` | puts the name and logo back after a generic-release update (dnf runs it) |
 
 `zeta COMMAND --help` tells more. Commands that change the system ask for the sudo password.
@@ -83,7 +95,11 @@ Checked on Fedora 45:
 - a full install in that machine with the default answers (automatic partitioning, Btrfs,
   GRUB, Fedora kernel, RPM Fusion and Flathub, no desktop). The installed system starts from
   its disk: GRUB theme, boot splash, login, snapper configuration, SELinux enforcing, no failed unit;
-- every Fedora package and group named in `config.py` is known to dnf, the desktop groups included.
+- every Fedora package and group named in `config.py` is known to dnf, the desktop groups included;
+- the Zeta kernel, from a local build signed with a test key, installed by the installer in a VM with and
+  without Secure Boot (Microsoft keys, like a shop-bought PC): MokManager once, then the Zeta kernel boots
+  by default, `modprobe zfs` works and the NVIDIA module is signed with the kernel's build key. See
+  `tools/vm-test.md`. The Zeta kernel repository is not published yet, so the installer cannot install it.
 
 Not tested yet: an install with a desktop, the COPR kernels and Hyprland, systemd-boot (marked
 experimental), manual partitioning, the swap file, Wi-Fi, and real hardware. During the test
