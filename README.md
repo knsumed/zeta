@@ -72,7 +72,8 @@ once, as Fedora does for akmods: Enroll MOK, Continue, Yes, then the password th
 That one request holds the Zeta key and the akmods and DKMS keys. The computer then starts on the Fedora kernel,
 which makes the Zeta kernel the default: one more restart and the Zeta kernel runs. With the Fedora kernel, an NVIDIA
 GPU and Secure Boot, the same screen enrols the akmods key (and the DKMS key, if DKMS is installed), so the NVIDIA
-driver loads.
+driver loads. `zeta kernel fedora` (or another non-Zeta kernel) queues the same request under Secure Boot when it
+installs the NVIDIA driver and the akmods key is not enrolled yet, and prints the password.
 
 ## On the installed system: the zeta command
 
