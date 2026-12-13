@@ -297,6 +297,13 @@ def test_zeta_kernel_installs_the_published_driver(tmp_path, keys):
     assert tools.kernel_main(["zeta", "-y"], root=root, sh=sh) == 0
     inst = next(c for c in sh.ran if c.startswith("dnf install -y --allowerasing") and "kernel-zeta" in c)
     assert "xorg-x11-drv-nvidia-620.85.02 xorg-x11-drv-nvidia-cuda-620.85.02 kernel-zeta-nvidia-open" in inst
+    assert not (root / install.NVIDIA_DEFERRED.lstrip("/")).exists()
+    # an earlier deferral is forgotten once the driver is in
+    marker = deferred(root)
+    sh = zeta_sh()
+    sh.outs.update({"rpm -E": "45\n", "rpm -qa": INSTALLED, "curl": json.dumps(GOOD), "dnf repoquery": AVAILABLE})
+    assert tools.kernel_main(["zeta", "-y"], root=root, sh=sh) == 0
+    assert not marker.exists()
     # without versions.json: the plain names
     root = with_gpu(system(tmp_path / "off", kernel="fedora"))
     (root / f"boot/vmlinuz-{ZKVER}").write_text("")
@@ -324,6 +331,8 @@ def test_zeta_kernel_skips_a_driver_rpm_fusion_no_longer_has(tmp_path, keys, cap
     q = next(c for c in sh.ran if c.startswith("dnf repoquery"))
     assert "xorg-x11-drv-nvidia-620.85.02" in q and "xorg-x11-drv-nvidia-cuda-620.85.02" in q
     assert "zeta update" in capsys.readouterr().out
+    marker = root / install.NVIDIA_DEFERRED.lstrip("/")
+    assert marker.read_text().strip() == "open"              # zeta update catches up from this
     # only part of it: still nothing
     sh = zeta_sh()
     sh.outs.update({"rpm -E": "45\n", "rpm -qa": INSTALLED, "curl": json.dumps(GOOD),
@@ -332,8 +341,22 @@ def test_zeta_kernel_skips_a_driver_rpm_fusion_no_longer_has(tmp_path, keys, cap
     assert not any("nvidia" in c for c in sh.ran if c.startswith("dnf install"))
 
 
+def deferred(root, family="open"):
+    marker = root / install.NVIDIA_DEFERRED.lstrip("/")
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    marker.write_text(family + "\n")
+    return marker
+
+
 def test_update_installs_the_driver_once_it_is_available(tmp_path, keys):
     root = with_gpu(system(tmp_path, kernel="zeta"))
+    marker = deferred(root)
+    # still missing upstream: nothing installed, the update succeeds, the driver stays deferred
+    sh = shell()
+    sh.codes["rpm -q kernel-zeta-nvidia-open"] = 1
+    assert tools.update_main(["-y"], root=root, sh=sh) == 0
+    assert not any(c.startswith("dnf install") for c in sh.ran)
+    assert marker.exists()
     sh = shell()
     sh.codes["rpm -q kernel-zeta-nvidia-open"] = 1
     sh.outs["dnf repoquery"] = AVAILABLE
@@ -341,11 +364,28 @@ def test_update_installs_the_driver_once_it_is_available(tmp_path, keys):
     inst = "dnf install -y --allowerasing xorg-x11-drv-nvidia-620.85.02 xorg-x11-drv-nvidia-cuda-620.85.02 " \
            "kernel-zeta-nvidia-open"
     assert inst in sh.ran and sh.ran.index(inst) > sh.ran.index("dnf upgrade --refresh -y")
-    # still missing upstream: nothing installed, the update succeeds
+    assert not marker.exists()                       # installed: never again
+    # the module is there already (installed some other way): the note goes, nothing installed
+    deferred(root)
+    sh = shell()
+    sh.outs["dnf repoquery"] = AVAILABLE
+    assert tools.update_main(["-y"], root=root, sh=sh) == 0
+    assert not any(c.startswith("dnf install") for c in sh.ran) and not marker.exists()
+
+
+def test_update_leaves_a_driver_that_was_not_deferred_alone(tmp_path, keys, capsys):
+    # removed by the user, or RPM Fusion enabled after the install: not zeta update's business
+    root = with_gpu(system(tmp_path, kernel="zeta"))
     sh = shell()
     sh.codes["rpm -q kernel-zeta-nvidia-open"] = 1
+    sh.outs["dnf repoquery"] = AVAILABLE
     assert tools.update_main(["-y"], root=root, sh=sh) == 0
-    assert not any(c.startswith("dnf install") for c in sh.ran)
+    assert not any(c.startswith(("dnf install", "dnf repoquery", "rpm -q kernel-zeta-nvidia")) for c in sh.ran)
+    sh = shell()
+    sh.codes.update({"rpm -q kernel-zeta-nvidia-open": 1, "rpm -q rpmfusion-nonfree-release": 1})
+    assert tools.update_main(["-y"], root=root, sh=sh) == 0
+    out = capsys.readouterr()
+    assert "RPM Fusion" not in out.out + out.err
     # the module is there already, or another kernel: nothing to do
     for r, k in ((root, "zeta"), (with_gpu(system(tmp_path / "f", kernel="fedora")), "fedora")):
         sh = shell()
@@ -387,3 +427,14 @@ def test_leaving_kernel_zeta_releases_the_holds_before_dnf(tmp_path):
     root = with_gpu(system(tmp_path / "noboot", kernel="zeta", lock=held))
     assert tools.kernel_main(["lts", "-y"], root=root, sh=hooked(root)) == 2
     assert state(root)["kernel"] == "zeta" and entries(root)["zfs"][0] == "0:2.4.5"
+
+
+def test_leaving_kernel_zeta_forgets_a_deferred_driver(tmp_path):
+    from tests.test_tools import kernel_sh
+    root = with_gpu(system(tmp_path, kernel="zeta"))
+    (root / "boot/vmlinuz-6.18.9-200.lts.fc45.x86_64").write_text("")
+    marker = deferred(root)
+    assert tools.kernel_main(["lts", "-y"], root=root, sh=kernel_sh(codes={"dnf install": 1})) == 1
+    assert marker.exists()                                   # still kernel-zeta: still deferred
+    assert tools.kernel_main(["lts", "-y"], root=root, sh=kernel_sh()) == 0
+    assert not marker.exists()

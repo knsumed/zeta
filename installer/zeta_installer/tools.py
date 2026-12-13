@@ -383,6 +383,8 @@ def kernel_main(args, root=Path("/"), sh=None) -> int:
                   "The NVIDIA driver loads once the key is enrolled.")
         if code == 0 and nv:
             _drop_other_module(sh, yes, name)      # only once the new kernel is the default
+        if code == 0:
+            _nvidia_installed(root)                # kernel-zeta's deferred driver: no longer wanted
     finally:
         if code:
             # back as it was: the previous kernel, and its holds if it was kernel-zeta
@@ -433,25 +435,37 @@ def _nvidia_packages(root, kernel, sh) -> list:
                 print(f"zeta: RPM Fusion no longer has NVIDIA driver {version}, the version the Zeta kernel's module "
                       "is built for: no NVIDIA driver for now. zeta update installs it once Zeta's kernel modules "
                       "catch up.")
+                rebrand._write(root, install.NVIDIA_DEFERRED, family + "\n")
                 return []
         pkgs = pinned
     return pkgs
 
 
 def _nvidia_catch_up(root, sh, yes) -> int:
-    """On kernel-zeta, an NVIDIA GPU whose module is missing (its driver was not in RPM Fusion when
-    the kernel was installed): install it once the matching version is there."""
-    family = gpu.nvidia(gpu.nvidia_ids(root / gpu.SYSFS.relative_to("/")))
-    if not family or sh.out(f"rpm -q kernel-zeta-nvidia-{family}")[0] == 0:
+    """On kernel-zeta, a driver the install or zeta kernel zeta left for later because RPM Fusion
+    did not have the version its module is built for (NVIDIA_DEFERRED): install it once it is there.
+    Nothing else: a driver the user removed, or RPM Fusion enabled later, is left alone."""
+    marker = root / install.NVIDIA_DEFERRED.lstrip("/")
+    if not marker.exists():
+        return 0
+    family = marker.read_text().strip()
+    if family not in ("open", "580xx") or sh.out(f"rpm -q kernel-zeta-nvidia-{family}")[0] == 0:
+        _nvidia_installed(root)
         return 0
     nv = _nvidia_packages(root, "zeta", sh)
     if not nv:
         return 0
     code = sh.run(f"dnf install{yes} --allowerasing {' '.join(nv)}")
     if code == 0:
+        _nvidia_installed(root)
         _drop_other_module(sh, yes, "zeta")
         versionlock.hold(root, sh, force=True)
     return code
+
+
+def _nvidia_installed(root):
+    """The deferred driver is in (or no longer wanted): zeta update stops looking for it."""
+    (root / install.NVIDIA_DEFERRED.lstrip("/")).unlink(missing_ok=True)
 
 
 def _drop_other_module(sh, yes, kernel):
@@ -528,6 +542,7 @@ def _zeta_kernel(root, sh, yes) -> int:
     if code:
         return code
     if nv:
+        _nvidia_installed(root)
         _drop_other_module(sh, yes, "zeta")
     if not waiting:
         code = _boot_by_default(root, sh, "zeta")

@@ -31,6 +31,9 @@ CA_ANCHORS = "/etc/pki/ca-trust/source/anchors"
 # On the live system: left by the install when RPM Fusion no longer has the driver version kernel-zeta's
 # module is built for, so the last screen can say the driver comes later.
 NVIDIA_LATER = "/tmp/zeta-nvidia-later"
+# In the installed system: the driver was left for later on purpose (its family inside); only then does
+# zeta update install it, and the note goes once it is in or the system leaves kernel-zeta.
+NVIDIA_DEFERRED = "/var/lib/zeta/nvidia-deferred"
 SYSCONFIG_KERNEL = "/etc/sysconfig/kernel"     # DEFAULTKERNEL: the kernel package whose updates stay the default
 
 
@@ -189,15 +192,17 @@ def nvidia_pinned(cfg, versions: Optional[dict]) -> tuple:
     return (pinned, specs) if specs else ([], [])
 
 
-def nvidia_when_available(pkgs: list, specs: list, r: str = ROOT) -> Cmd:
+def nvidia_when_available(pkgs: list, specs: list, family: str, r: str = ROOT) -> Cmd:
     """Install the pinned driver only if RPM Fusion still has that exact version; never a newer one,
-    which kernel-zeta's module would not load with. Otherwise the install goes on without it."""
+    which kernel-zeta's module would not load with. Otherwise the install goes on without it, and
+    leaves NVIDIA_DEFERRED in the new system for zeta update."""
     msg = ("RPM Fusion no longer has the NVIDIA driver version the Zeta kernel's module is built for: "
            "no NVIDIA driver for now. zeta update installs it once Zeta's kernel modules catch up.")
     return Cmd(f"rm -f {NVIDIA_LATER}; "
                f"if [ \"$({versionlock.repoquery(specs, chroot(r))} | sort -u | wc -l)\" -eq {len(specs)} ]; "
                f"then {chroot(r)}dnf -y install {KEEP_BRANDING} {' '.join(pkgs)}; "
-               f"else echo {q(msg)}; touch {NVIDIA_LATER}; fi")
+               f"else echo {q(msg)}; touch {NVIDIA_LATER}; "
+               f"{chroot(r)}sh -c {q(f'mkdir -p {os.path.dirname(NVIDIA_DEFERRED)} && echo {family} > {NVIDIA_DEFERRED}')}; fi")
 
 
 def nvidia_deferred() -> bool:
@@ -434,7 +439,7 @@ def plan(cfg, releasever: Optional[str] = None) -> list:
     pkg_step = [Cmd(f"{ch} dnf -y install {KEEP_BRANDING} {' '.join(main)}")]
     if later:
         # the driver kernel-zeta's module is built for may have left RPM Fusion: the install goes on without it
-        pkg_step.append(nvidia_when_available(later, specs, r))
+        pkg_step.append(nvidia_when_available(later, specs, cfg["nvidia"], r))
     steps.append(Step("Kernel, desktop and packages (dnf)", pkg_step))
 
     # --- bootloader part 2 --------------------------------------------------

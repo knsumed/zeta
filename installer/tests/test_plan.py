@@ -423,7 +423,9 @@ def test_pinned_driver_missing_from_rpm_fusion_does_not_fail_the_install(zeta_ke
         ran = log.read_text()
         assert ("dnf -y install" in ran and "xorg-x11-drv-nvidia-620.85.02" in ran) == installed
         assert install.nvidia_deferred() == (not installed)
-        assert "nvidia" not in ran or installed                    # never a newer, mismatched driver
+        # kept in the new system too, for zeta update: only a deferred driver is caught up later
+        assert (f"echo open > {install.NVIDIA_DEFERRED}" in ran) == (not installed)
+        assert "nvidia" not in ran.replace(install.NVIDIA_DEFERRED, "") or installed   # never a newer driver
     # versions.json unreachable: the plain names, as before (zeta hold takes over)
     monkeypatch.setattr(versionlock, "fetch_url", lambda rel: None)
     cmds = commands(c)
