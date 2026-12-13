@@ -122,3 +122,33 @@ def test_set_modules_changes_versions_and_counts_as_a_change(tmp_path, capsys):
     assert "%define _nv_ver 620.90.01\n" in spec.read_text()
     assert bump.main([str(spec), "--tag", "cachyos-7.3.8-1", "--modules", VERSIONS]) == 0
     assert capsys.readouterr().out.strip() == "unchanged"
+
+
+KMODSRC = "updates/45/x86_64/x/xorg-x11-drv-nvidia-580xx-kmodsrc-580.196.07-2.fc45.x86_64.rpm"
+
+
+def test_modules_string_sets_where_the_580xx_source_rpm_is(tmp_path, capsys):
+    # RPM Fusion moves the kmodsrc RPM on its own (rebuild -3, releases -> updates, a new Fedora):
+    # bump.py follows it from userspace-versions.sh, and a move rebuilds the kernel
+    spec_text = MODULES_SPEC.replace("Name:", f"%define _nv580_kmodsrc {KMODSRC}\n%define _zeta_inputs none\nName:")
+    d = kernel_dir(tmp_path, spec_text)
+    spec = d / "kernel-zeta.spec"
+    same = f"nvidia=620.85.02,nvidia-580xx=580.196.07,zfs=2.4.5,nvidia-580xx-kmodsrc={KMODSRC}"
+    assert bump.main([str(spec), "--tag", "cachyos-7.3.8-1", "--modules", same]) == 0
+    capsys.readouterr()
+    assert bump.main([str(spec), "--tag", "cachyos-7.3.8-1", "--modules", same]) == 0
+    assert capsys.readouterr().out.strip() == "unchanged"
+    moved = "updates/46/x86_64/x/xorg-x11-drv-nvidia-580xx-kmodsrc-580.196.07-3.fc46.x86_64.rpm"
+    assert bump.main([str(spec), "--tag", "cachyos-7.3.8-1", "--modules", same.replace(KMODSRC, moved)]) == 0
+    assert capsys.readouterr().out.strip() == "changed 7.3.8-1.4"
+    assert f"%define _nv580_kmodsrc {moved}\n" in spec.read_text()
+    assert f"%define _zeta_inputs {bump.inputs_hash(d)}\n" in spec.read_text()
+
+
+def test_real_spec_takes_the_580xx_source_from_the_macro():
+    spec = (Path(bump.__file__).parent / "kernel-zeta.spec").read_text()
+    assert "Source11:       https://download1.rpmfusion.org/nonfree/fedora/%{_nv580_kmodsrc}\n" in spec
+    value = next(l.split()[2] for l in spec.splitlines() if l.startswith("%define _nv580_kmodsrc "))
+    nv580 = next(l.split()[2] for l in spec.splitlines() if l.startswith("%define _nv580_ver "))
+    assert value.split("/")[0] in ("updates", "releases")
+    assert f"/xorg-x11-drv-nvidia-580xx-kmodsrc-{nv580}-" in value and value.endswith(".x86_64.rpm")

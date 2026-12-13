@@ -2,7 +2,7 @@
 """Follow CachyOS kernel releases in kernel-zeta.spec.
 
   bump.py SPEC [--tags-from-git URL | --tag TAG] [--branch latest|X.Y] [--kernel-changed]
-  [--modules nvidia=X,nvidia-580xx=Y,zfs=Z]
+  [--modules nvidia=X,nvidia-580xx=Y,zfs=Z,nvidia-580xx-kmodsrc=PATH]
 
 Prints "changed VERSION-REL" after updating SPEC, or "unchanged". A newer CachyOS tag sets
 the version macros and resets the Zeta build to 1; the same tag with a change to what goes into
@@ -60,12 +60,14 @@ def bump(spec_text: str, tag, kernel_changed: bool) -> str:
     return spec_text
 
 
-MODULE_MACROS = {"nvidia": "_nv_ver", "nvidia-580xx": "_nv580_ver", "zfs": "_zfs_ver"}
+MODULE_MACROS = {"nvidia": "_nv_ver", "nvidia-580xx": "_nv580_ver", "zfs": "_zfs_ver",
+                 "nvidia-580xx-kmodsrc": "_nv580_kmodsrc"}
 
 
 def set_modules(spec_text: str, versions: dict) -> str:
-    """Set the userspace driver versions (keys nvidia, nvidia-580xx, zfs). These macros stay in
-    the inputs hash, so a new module version raises the Zeta build."""
+    """Set the userspace driver versions (keys nvidia, nvidia-580xx, zfs) and where RPM Fusion keeps
+    the 580xx source RPM (key nvidia-580xx-kmodsrc). These macros stay in the inputs hash, so a
+    new module version or source RPM raises the Zeta build."""
     out = spec_text
     for key, macro in MODULE_MACROS.items():
         if key in versions:
@@ -102,7 +104,8 @@ def main(argv=None) -> int:
     src.add_argument("--tag")
     p.add_argument("--branch", default="latest")
     p.add_argument("--kernel-changed", action="store_true")
-    p.add_argument("--modules", metavar="nvidia=X,nvidia-580xx=Y,zfs=Z", help="userspace driver versions")
+    p.add_argument("--modules", metavar="nvidia=X,nvidia-580xx=Y,zfs=Z,nvidia-580xx-kmodsrc=PATH",
+                   help="userspace driver versions (userspace-versions.sh)")
     a = p.parse_args(argv)
     spec = Path(a.spec)
     original = text = spec.read_text()

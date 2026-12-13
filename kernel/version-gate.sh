@@ -3,7 +3,8 @@
 # RPMDIR carry exactly the userspace versions given (the last line of userspace-versions.sh).
 # A module package is known by what it provides: nvidia-580xx-kmod (nvidia-580xx), else
 # nvidia-kmod (nvidia), zfs-kmod (zfs); the epoch is left out of the comparison. Every key must
-# have its package and every package its key: a mismatch holds the publication.
+# have its package and every package its key: a mismatch holds the publication. Other keys
+# (nvidia-580xx-kmodsrc, where the 580xx source comes from) are not versions and are ignored.
 set -euo pipefail
 rpms=${1:?usage: version-gate.sh RPMDIR \"nvidia=X,nvidia-580xx=Y,zfs=Z\"}
 want=${2:-}
@@ -13,7 +14,7 @@ declare -A expected found from
 IFS=, read -ra pairs <<< "$want"
 for kv in "${pairs[@]}"; do
     [[ $kv == *=?* ]] || { echo "version-gate: bad entry '$kv' in '$want'" >&2; exit 2; }
-    expected[${kv%%=*}]=${kv#*=}
+    case ${kv%%=*} in nvidia|nvidia-580xx|zfs) expected[${kv%%=*}]=${kv#*=};; esac
 done
 
 # version of a provide "NAME = [E:]V[-R]" -> V

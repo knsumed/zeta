@@ -166,6 +166,10 @@ def test_version_gate(tmp_path):
     gate = lambda v: sh("bash", str(KERNEL / "version-gate.sh"), str(rpms), v)
     r = gate("nvidia=620.85.02,nvidia-580xx=580.196.07,zfs=2.4.5")
     assert r.returncode == 0, r.stdout + r.stderr
+    # the whole line of userspace-versions.sh: where the 580xx source is, which is not a version
+    r = gate("nvidia=620.85.02,nvidia-580xx=580.196.07,zfs=2.4.5,"
+             "nvidia-580xx-kmodsrc=updates/45/x86_64/x/xorg-x11-drv-nvidia-580xx-kmodsrc-580.196.07-2.fc45.x86_64.rpm")
+    assert r.returncode == 0, r.stdout + r.stderr
     r = gate("nvidia=620.90.01,nvidia-580xx=580.196.07,zfs=2.4.5")
     assert r.returncode == 1 and "nvidia" in r.stderr and "620.85.02" in r.stderr and "620.90.01" in r.stderr
     r = gate("nvidia=620.85.02,nvidia-580xx=580.196.07,zfs=2.4.6")
@@ -325,7 +329,9 @@ def test_spec_builds_signed_nvidia_and_zfs_subpackages():
     assert ("Source10:       https://github.com/NVIDIA/open-gpu-kernel-modules/archive/%{_nv_ver}/"
             "open-gpu-kernel-modules-%{_nv_ver}.tar.gz") in spec
     src11 = next(line for line in spec.splitlines() if line.startswith("Source11:"))
-    assert "xorg-x11-drv-nvidia-580xx-kmodsrc-%{_nv580_ver}" in src11
+    assert src11 == "Source11:       https://download1.rpmfusion.org/nonfree/fedora/%{_nv580_kmodsrc}"
+    assert "%define _nv580_kmodsrc updates/" in spec or "%define _nv580_kmodsrc releases/" in spec
+    assert "xorg-x11-drv-nvidia-580xx-kmodsrc-" in spec
     assert ("Source12:       https://github.com/openzfs/zfs/releases/download/zfs-%{_zfs_ver}/zfs-%{_zfs_ver}.tar.gz"
             in spec)
 
@@ -386,3 +392,38 @@ def test_userspace_versions_script_prints_three_keys():
     for needle in ("xorg-x11-drv-nvidia-580xx", "zfs-release", "repoquery", "nvidia=", "nvidia-580xx=", "zfs="):
         assert needle in text
     assert sh("bash", "-n", str(KERNEL / "userspace-versions.sh")).returncode == 0
+
+
+FAKE_DNF = r"""#!/bin/bash
+# stands in for dnf: repoquery answers from FAKE_* variables
+case "$*" in
+  *repoquery*--location*xorg-x11-drv-nvidia-580xx-kmodsrc*) echo "$FAKE_LOCATION";;
+  *repoquery*xorg-x11-drv-nvidia-580xx) echo 580.196.07;;
+  *repoquery*xorg-x11-drv-nvidia) echo 620.85.02;;
+  *repoquery*zfs) echo 2.4.5;;
+  *install*) ;;
+  *) echo "fake dnf: $*" >&2; exit 1;;
+esac
+"""
+
+
+def run_userspace_versions(tmp_path, location):
+    bin_ = tmp_path / "bin"
+    bin_.mkdir(exist_ok=True)
+    (bin_ / "dnf").write_text(FAKE_DNF)
+    (bin_ / "curl").write_text("#!/bin/sh\necho 'dnf install zfs-release-3-2'\n")
+    for f in bin_.iterdir():
+        f.chmod(0o755)
+    env = {**os.environ, "PATH": f"{bin_}:{os.environ['PATH']}", "FAKE_LOCATION": location}
+    return sh("bash", str(KERNEL / "userspace-versions.sh"), "45", env=env)
+
+
+def test_userspace_versions_emits_where_the_580xx_source_is(tmp_path):
+    path = "updates/45/x86_64/x/xorg-x11-drv-nvidia-580xx-kmodsrc-580.196.07-2.fc45.x86_64.rpm"
+    r = run_userspace_versions(tmp_path, f"https://mirror.example.org/rpmfusion/nonfree/fedora/{path}")
+    assert r.returncode == 0, r.stderr
+    assert r.stdout.splitlines()[-1] == f"nvidia=620.85.02,nvidia-580xx=580.196.07,zfs=2.4.5,nvidia-580xx-kmodsrc={path}"
+    # a kmodsrc of another version than the 580xx userspace stops it
+    r = run_userspace_versions(tmp_path, "https://m.example.org/nonfree/fedora/updates/45/x86_64/x/"
+                                         "xorg-x11-drv-nvidia-580xx-kmodsrc-580.200.01-1.fc45.x86_64.rpm")
+    assert r.returncode == 1 and "kmodsrc" in r.stderr

@@ -1,7 +1,12 @@
 #!/bin/bash
 # userspace-versions.sh RELEASEVER: print the newest NVIDIA, NVIDIA 580xx and ZFS versions that
-# RPM Fusion and OpenZFS ship for Fedora RELEASEVER, as "nvidia=X,nvidia-580xx=Y,zfs=Z" (the
-# argument of bump.py --modules). Runs as root in a fedora:RELEASEVER container.
+# RPM Fusion and OpenZFS ship for Fedora RELEASEVER, as
+# "nvidia=X,nvidia-580xx=Y,zfs=Z,nvidia-580xx-kmodsrc=PATH" (the argument of bump.py --modules).
+# PATH is where RPM Fusion keeps the newest xorg-x11-drv-nvidia-580xx-kmodsrc RPM (the 580xx
+# source), relative to https://download1.rpmfusion.org/nonfree/fedora/, e.g.
+# updates/45/x86_64/x/xorg-x11-drv-nvidia-580xx-kmodsrc-580.196.07-2.fc45.x86_64.rpm: its tree
+# (releases or updates), Fedora release and package release change on their own.
+# Runs as root in a fedora:RELEASEVER container.
 set -euo pipefail
 rel=${1:?usage: userspace-versions.sh RELEASEVER}
 
@@ -19,4 +24,11 @@ latest() {
     [ -n "$v" ] || { echo "userspace-versions: no $1 in the repositories" >&2; exit 1; }
     echo "$v"
 }
-echo "nvidia=$(latest xorg-x11-drv-nvidia),nvidia-580xx=$(latest xorg-x11-drv-nvidia-580xx),zfs=$(latest zfs)"
+nv580=$(latest xorg-x11-drv-nvidia-580xx)
+kmodsrc=$(dnf -q repoquery --latest-limit 1 --location xorg-x11-drv-nvidia-580xx-kmodsrc | sort -V | tail -1 |
+    sed 's#^.*/nonfree/fedora/##')
+case $kmodsrc in
+    releases/*/xorg-x11-drv-nvidia-580xx-kmodsrc-"$nv580"-*.rpm|updates/*/xorg-x11-drv-nvidia-580xx-kmodsrc-"$nv580"-*.rpm) ;;
+    *) echo "userspace-versions: no xorg-x11-drv-nvidia-580xx-kmodsrc $nv580 in RPM Fusion (got '$kmodsrc')" >&2; exit 1;;
+esac
+echo "nvidia=$(latest xorg-x11-drv-nvidia),nvidia-580xx=$nv580,zfs=$(latest zfs),nvidia-580xx-kmodsrc=$kmodsrc"

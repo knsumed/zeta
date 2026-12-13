@@ -31,7 +31,8 @@ mkdir -p "$root"
 dnf=(dnf -y -q --installroot="$root" --use-host-config --releasever="$rel" --setopt=install_weak_deps=False --nogpgcheck)
 "${dnf[@]}" install @core >/dev/null
 "${dnf[@]}" --setopt=tsflags=noscripts install $(ls "$rpms"/*.rpm | grep -v -e devel -e debug -e nvidia-580xx) >/dev/null
-legacy=$(ls "$rpms"/*-nvidia-580xx-[0-9]*.rpm | head -1)
+legacy=$(ls "$rpms"/*-nvidia-580xx-[0-9]*.rpm 2>/dev/null | head -1 || true)
+[ -n "$legacy" ] || { echo "boot-test: no nvidia-580xx RPM in $rpms" >&2; exit 2; }
 (cd "$root" && rpm2cpio "$legacy" | cpio -idm --quiet)
 # modprobe nvidia: the open one; the 580xx one is loaded by path
 mkdir -p "$root/etc/depmod.d"

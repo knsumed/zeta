@@ -22,8 +22,8 @@
 # CachyOS Linux Kernel Release from https://github.com/CachyOS/linux/releases
 %define _cachyos_release 1
 # Zeta rebuilds of the same CachyOS release: back to 1 on each new release
-%define _zeta_build 3
-%define _zeta_inputs 72f3d1c59f488c30
+%define _zeta_build 4
+%define _zeta_inputs d3d9359774d658cf
 
 %define _rpmver %{version}-%{release}
 %define _kver %{_rpmver}.%{_arch}
@@ -42,9 +42,9 @@
 %define _nv_ver 620.85.02
 %define _nv580_ver 580.196.07
 %define _zfs_ver 2.4.5
-# RPM Fusion's release of xorg-x11-drv-nvidia-580xx-kmodsrc, whose tarball is the 580xx source:
-# its packaging only; set it back to RPM Fusion's current one when _nv580_ver changes
-%define _nv580_kmodsrc_rel 2.fc45
+# Where RPM Fusion keeps xorg-x11-drv-nvidia-580xx-kmodsrc (the 580xx source) today, under
+# download1.rpmfusion.org/nonfree/fedora/: tree, Fedora release and RPM release included
+%define _nv580_kmodsrc updates/45/x86_64/x/xorg-x11-drv-nvidia-580xx-kmodsrc-580.196.07-2.fc45.x86_64.rpm
 
 # The NVIDIA (open, 580xx) and ZFS modules, built with the kernel and signed with its build key
 %define _nv_pkg open-gpu-kernel-modules-%{_nv_ver}
@@ -135,7 +135,7 @@ Source2:        https://raw.githubusercontent.com/Frogging-Family/linux-tkg/mast
 
 # NVIDIA open; NVIDIA 580xx: RPM Fusion's kmodsrc package, an RPM holding the source tarball; ZFS
 Source10:       https://github.com/NVIDIA/open-gpu-kernel-modules/archive/%{_nv_ver}/open-gpu-kernel-modules-%{_nv_ver}.tar.gz
-Source11:       https://download1.rpmfusion.org/nonfree/fedora/updates/45/x86_64/x/xorg-x11-drv-nvidia-580xx-kmodsrc-%{_nv580_ver}-%{_nv580_kmodsrc_rel}.x86_64.rpm
+Source11:       https://download1.rpmfusion.org/nonfree/fedora/%{_nv580_kmodsrc}
 Source12:       https://github.com/openzfs/zfs/releases/download/zfs-%{_zfs_ver}/zfs-%{_zfs_ver}.tar.gz
 
 Patch0:         %{_patch_src}/sched/0001-bore-cachy.patch
