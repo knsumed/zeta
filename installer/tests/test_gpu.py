@@ -1,29 +1,52 @@
 from zeta_installer import gpu
 
-INTEL = "00:02.0 VGA compatible controller [0300]: Intel Corporation Raptor Lake-S [8086:a7a0] (rev 04)\n"
-NV_1050 = "01:00.0 VGA compatible controller [0300]: NVIDIA Corporation GP107 [GeForce GTX 1050 Ti] [10de:1c82] (rev a1)\n"
-NV_4090 = "01:00.0 VGA compatible controller [0300]: NVIDIA Corporation AD102 [GeForce RTX 4090] [10de:2684] (rev a1)\n"
-NV_3D = "01:00.0 3D controller [0302]: NVIDIA Corporation AD107M [10de:28e0] (rev a1)\n"
-AMD = "03:00.0 VGA compatible controller [0300]: Advanced Micro Devices [AMD/ATI] Navi 21 [1002:73df]\n"
-NV_AUDIO = "01:00.1 Audio device [0403]: NVIDIA Corporation Device [10de:22ba]\n"
+
+def pci(tmp_path, *devs):
+    """A fake /sys/bus/pci/devices: (class, vendor, device) per entry."""
+    for n, (cls, ven, dev) in enumerate(devs):
+        d = tmp_path / f"0000:0{n}:00.0"
+        d.mkdir(parents=True)
+        for name, v in (("class", cls), ("vendor", ven), ("device", dev)):
+            (d / name).write_text(v + "\n")
+    return tmp_path
 
 
-def test_gpu_choice():
-    assert gpu.nvidia(INTEL) is None
-    assert gpu.nvidia(AMD) is None
-    assert gpu.nvidia("") is None
-    assert gpu.nvidia(NV_1050, {"1c82"}) == "580xx"
-    assert gpu.nvidia(NV_4090, {"1c82"}) == "open"
-    assert gpu.nvidia(NV_1050) == "580xx"          # with the real list
-    assert gpu.nvidia(INTEL + NV_3D) == "open"      # hybrid laptop: the NVIDIA side decides
-    assert gpu.nvidia(AMD + NV_1050, {"1c82"}) == "580xx"
-    assert gpu.nvidia(NV_AUDIO) is None             # the HDMI audio function is not a GPU
+INTEL = ("0x030000", "0x8086", "0xa7a0")
+AMD = ("0x030000", "0x1002", "0x73df")
+NV_3D = ("0x030200", "0x10de", "0x28e0")
+NV_AUDIO = ("0x040300", "0x10de", "0x22ba")
+
+
+def ids(tmp_path, *devs):
+    return gpu.nvidia_ids(pci(tmp_path, *devs))
+
+
+def test_gpu_choice(tmp_path):
+    assert gpu.nvidia(ids(tmp_path / "a", INTEL)) is None
+    assert gpu.nvidia(ids(tmp_path / "b", AMD)) is None
+    assert gpu.nvidia(ids(tmp_path / "c")) is None            # empty tree
+    assert gpu.nvidia(ids(tmp_path / "d", INTEL, NV_3D, NV_AUDIO)) == "open"   # hybrid: NVIDIA decides
+    assert ids(tmp_path / "e", INTEL, NV_AUDIO) == []          # the HDMI audio function is not a GPU
+    assert gpu.nvidia(["1c82"], {"1c82"}, {"2684"}) == "580xx"
+    assert gpu.nvidia(["2684"], {"1c82"}, {"2684"}) == "open"
+    assert gpu.nvidia(["1c82", "2684"], {"1c82"}, {"2684"}) == "580xx"
+    # the real lists
+    assert gpu.nvidia(["1c82"]) == "580xx"      # GTX 1050 Ti, Pascal
+    assert gpu.nvidia(["2684"]) == "open"       # RTX 4090
+    assert gpu.nvidia(["1180"]) is None         # GTX 680, Kepler: nouveau
+    assert gpu.nvidia(["ffff"]) is None         # unknown id
+    assert gpu.nvidia(["2684"] + ["1180"]) == "open"
+
+
+def test_unreadable_pci_bus(tmp_path):
+    assert gpu.nvidia_ids(tmp_path / "missing") is None
 
 
 def test_noopen_list_loads():
-    assert len(gpu.NOOPEN) >= 100
-    assert all(len(i) == 4 and i == i.lower() and int(i, 16) >= 0 for i in gpu.NOOPEN)
-    assert "1c82" in gpu.NOOPEN
+    assert len(gpu.NOOPEN) >= 100 and len(gpu.OPEN) >= 100
+    for lst in (gpu.NOOPEN, gpu.OPEN):
+        assert all(len(i) == 4 and i == i.lower() and int(i, 16) >= 0 for i in lst)
+    assert "1c82" in gpu.NOOPEN and "2684" in gpu.OPEN and not gpu.NOOPEN & gpu.OPEN
 
 
 def test_packages_per_kernel():

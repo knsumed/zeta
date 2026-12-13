@@ -2,7 +2,8 @@ import pytest
 
 
 @pytest.fixture(autouse=True)
-def no_real_lspci(monkeypatch):
+def no_real_pci(monkeypatch):
     """The installer reads the GPU of the live system; tests must not read the machine they run on."""
     from zeta_installer import gpu
-    monkeypatch.setattr(gpu, "lspci", lambda: "")
+    real = gpu.nvidia_ids
+    monkeypatch.setattr(gpu, "nvidia_ids", lambda sysfs=None: real(sysfs) if sysfs else [])

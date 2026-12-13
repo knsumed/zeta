@@ -1,6 +1,5 @@
-# GPUs the 620 NVIDIA driver (and its open kernel modules) no longer supports: NVIDIA's legacy branch 580.xx (Maxwell, Pascal, Volta).
-# Source: supported-gpus.json of NVIDIA-Linux-x86_64-620.85.02.run (the file RPM Fusion's xorg-x11-drv-nvidia builds
-# nvidia-kmod-noopen-pciids.txt from; with 620 that RPM Fusion list is empty, so the legacybranch 580.xx entries are used).
+# GPUs that need the 580xx driver: NVIDIA legacy branch 580.xx (Maxwell, Pascal, Volta). RPM Fusion's own nvidia-kmod-noopen list is empty with 620.
+# Source: supported-gpus.json of NVIDIA-Linux-x86_64-620.85.02.run (sha512 as in RPM Fusion's xorg-x11-drv-nvidia sources).
 # Read on 2026-12-13. One lowercase 4-hex device id per line (vendor 10de).
 1340
 1341

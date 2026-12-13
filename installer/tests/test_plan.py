@@ -289,3 +289,11 @@ def test_no_rpmfusion_no_nvidia():
     assert nvidia_notice(dict(cfg, repos="flatpak", nvidia=None)) == ""
     z = install.packages(dict(cfg, kernel="zeta", repos="both", nvidia="580xx"))
     assert "kernel-zeta-nvidia-580xx" in z and "akmod-nvidia-580xx" not in z
+
+
+def test_nvidia_notices():
+    from zeta_installer.app import nvidia_notice
+    base = dict(DEFAULTS, nvidia=None, nvidia_seen=False, nvidia_unread=False)
+    assert nvidia_notice(base) == ""
+    assert "too old" in nvidia_notice(dict(base, nvidia_seen=True)) and "nouveau" in nvidia_notice(dict(base, nvidia_seen=True))
+    assert "not checked" in nvidia_notice(dict(base, nvidia_unread=True))

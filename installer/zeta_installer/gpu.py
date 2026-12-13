@@ -1,6 +1,4 @@
-"""Which NVIDIA driver a machine needs, from `lspci -nn`."""
-import re
-import subprocess
+"""Which NVIDIA driver a machine needs, from the PCI devices in sysfs."""
 from pathlib import Path
 from typing import Optional
 
@@ -15,27 +13,39 @@ def _load(path: Path = PCIIDS) -> set:
     return {l.strip().lower() for l in lines if l.strip() and not l.startswith("#")}
 
 
-# GPUs the open kernel modules (and the current driver) do not support: they get the 580xx driver
+# GPUs the 580xx driver is for (NVIDIA's legacy branch 580.xx), and those the current driver and open modules support.
+# Any other NVIDIA id (Kepler and older, or newer than these lists) keeps the open-source nouveau driver.
 NOOPEN = _load()
+OPEN = _load(PCIIDS.with_name("nvidia-open-pciids.txt"))
 
-# display classes: VGA, 3D (hybrid laptops) and other display controllers
-_GPU = re.compile(r"\[03(?:00|02|80)\].*\[10de:([0-9a-fA-F]{4})\]")
+SYSFS = Path("/sys/bus/pci/devices")
+# display classes: VGA, 3D (hybrid laptops) and other display controllers; the HDMI audio function is not one
+_DISPLAY = ("0x0300", "0x0302", "0x0380")
 
 
-def lspci() -> str:
+def nvidia_ids(sysfs: Path = SYSFS):
+    """Device ids of the NVIDIA GPUs, read from sysfs (no pciutils needed); None when the PCI bus cannot be read."""
     try:
-        return subprocess.run(["lspci", "-nn"], capture_output=True, text=True).stdout
+        devs = sorted(sysfs.iterdir())
     except OSError:
-        return ""
-
-
-def nvidia(lspci_nn: str, noopen: set = NOOPEN) -> Optional[str]:
-    """None without an NVIDIA GPU, "580xx" when one needs the legacy branch, else "open".
-    Other vendors' GPUs are ignored: on a hybrid laptop the NVIDIA one decides."""
-    ids = [m.group(1).lower() for l in lspci_nn.splitlines() if (m := _GPU.search(l))]
-    if not ids:
         return None
-    return "580xx" if any(i in noopen for i in ids) else "open"
+    ids = []
+    for d in devs:
+        try:
+            if (d / "class").read_text().strip()[:6] in _DISPLAY and (d / "vendor").read_text().strip() == "0x10de":
+                ids.append((d / "device").read_text().strip()[2:].lower())
+        except OSError:
+            continue
+    return ids
+
+
+def nvidia(ids, noopen: set = NOOPEN, opened: set = OPEN) -> Optional[str]:
+    """None without a GPU the drivers support, "580xx" when one needs the legacy branch, else "open".
+    Other vendors' GPUs are not in ids: on a hybrid laptop the NVIDIA one decides."""
+    ids = [i.lower() for i in ids or []]
+    if any(i in noopen for i in ids):
+        return "580xx"
+    return "open" if any(i in opened for i in ids) else None
 
 
 def nvidia_packages(family: Optional[str], kernel: str) -> list:

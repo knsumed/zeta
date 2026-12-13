@@ -395,8 +395,14 @@ def mok_notice(cfg) -> str:
 
 
 def nvidia_notice(cfg) -> str:
-    """An NVIDIA GPU was found but RPM Fusion, which ships the driver, was not chosen."""
-    if cfg.get("nvidia") is None or cfg["repos"] in ("both", "rpmfusion"):
+    """What the last screen says about the NVIDIA driver, when it was not the plain install."""
+    if cfg.get("nvidia_unread"):
+        return "NVIDIA driver not checked: the PCI devices could not be read. zeta kernel zeta installs it later."
+    if cfg.get("nvidia") is None:
+        if cfg.get("nvidia_seen"):
+            return "NVIDIA GPU too old for the drivers Zeta ships: the open-source driver (nouveau) is used."
+        return ""
+    if cfg["repos"] in ("both", "rpmfusion"):
         return ""
     return "NVIDIA driver not installed: RPM Fusion was not selected. Enable it later to get the driver."
 
@@ -508,7 +514,10 @@ class Zeta(App):
         self.cfg["kernel"] = kernel_repo.default_kernel(help_text)
         self.cfg["secure_boot"] = kernel_repo.live_secure_boot()
         self.cfg["mok_password"] = kernel_repo.mok_password()
-        self.cfg["nvidia"] = gpu.nvidia(gpu.lspci())
+        ids = gpu.nvidia_ids()
+        self.cfg["nvidia"] = gpu.nvidia(ids)
+        self.cfg["nvidia_seen"] = bool(ids)      # an NVIDIA GPU is there, supported or not
+        self.cfg["nvidia_unread"] = ids is None  # the PCI bus could not be read
         self.dry_run = dry_run
         self.groups = questions()
         self.q = {entry[0]: entry for group in self.groups for entry in group}
