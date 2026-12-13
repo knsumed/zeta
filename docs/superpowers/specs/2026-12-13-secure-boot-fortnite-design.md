@@ -1,5 +1,8 @@
 # Secure Boot and Fortnite: design
 
+> **Superseded in part (owner, 13 December 2026):** "oublie le kernel eac", "fais juste que tout marche", "ça doit marcher comme Fedora, out of the box". Dropped: the CachyOS EAC kernel and its packaging, `zeta fortnite`, the installer's "Zeta + Fortnite" choice, the firmware-db key setup (`zeta secureboot`) and the removal of MOK. Secure Boot stays on the MOK flow of `2026-12-12-kernel-zeta-design.md`. Still in force: the kernel-zeta NVIDIA open / 580xx / ZFS subpackages signed with the kernel's build key, the version gate, `versions.json`, the userspace versionlock, and automatic NVIDIA driver choice by PCI id. Plan: `docs/superpowers/plans/2026-12-13-secure-boot-fortnite.md`.
+
+
 Supersedes, in `2026-12-12-kernel-zeta-design.md`: question 13 (MOK enrolment), the MOK parts of
 "Installer" and "`zeta kernel`", "NVIDIA and ZFS", and the call "Default kernel until the key is
 confirmed". Everything else there stands.
