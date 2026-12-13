@@ -22,7 +22,7 @@
 %define _cachyos_release 1
 # Zeta rebuilds of the same CachyOS release: back to 1 on each new release
 %define _zeta_build 1
-%define _zeta_inputs cae6711f1847097e
+%define _zeta_inputs d25fac59e3ae72d6
 
 %define _rpmver %{version}-%{release}
 %define _kver %{_rpmver}.%{_arch}
@@ -245,8 +245,18 @@ cd ..
     cp System.map %{buildroot}%{_kernel_dir}/System.map
     cp --parents `find  -type f -name "Makefile*" -o -name "Kconfig*"` %{buildroot}%{_devel_dir}
     # out-of-tree modules (akmods, DKMS) build with the LLVM toolchain the kernel was built with:
-    # its ThinLTO objects are LLVM bitcode, which GNU ld cannot link. LLVM= on the command line wins.
-    sed -i '1i LLVM ?= 1' %{buildroot}%{_devel_dir}/Makefile
+    # its ThinLTO objects are LLVM bitcode, which GNU ld cannot link. NVIDIA's makefile passes
+    # LD=ld on the command line: replace it, and keep it out of the sub-makes.
+    cat - %{buildroot}%{_devel_dir}/Makefile > Makefile.zeta <<'ZETA_MK'
+LLVM ?= 1
+ifneq ($(M)$(KBUILD_EXTMOD),)
+ifeq ($(LD),ld)
+override LD := ld.lld
+MAKEOVERRIDES := $(filter-out LD=%%,$(MAKEOVERRIDES))
+endif
+endif
+ZETA_MK
+    install -m644 Makefile.zeta %{buildroot}%{_devel_dir}/Makefile
     rm -rf %{buildroot}%{_devel_dir}/scripts
     rm -rf %{buildroot}%{_devel_dir}/include
     cp -a scripts %{buildroot}%{_devel_dir}

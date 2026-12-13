@@ -219,11 +219,19 @@ def test_boot_test_installs_the_kernel_without_its_scriptlets():
 
 
 def test_out_of_tree_modules_build_with_the_llvm_toolchain():
-    # ThinLTO objects are LLVM bitcode: akmods passes CC=clang only, and GNU ld cannot link them
+    # ThinLTO objects are LLVM bitcode; NVIDIA's makefile passes LD=ld (GNU), which cannot link them
     spec = (KERNEL / "kernel-zeta.spec").read_text()
-    assert "sed -i '1i LLVM ?= 1' %{buildroot}%{_devel_dir}/Makefile" in spec
     devel_install = spec.index('cp --parents `find  -type f -name "Makefile*"')
-    assert spec.index("sed -i '1i LLVM ?= 1'") > devel_install
+    fragment = spec.index("LLVM ?= 1")
+    assert fragment > devel_install
+    assert "override LD := ld.lld" in spec
+    assert "MAKEOVERRIDES := $(filter-out LD=%%,$(MAKEOVERRIDES))" in spec   # %% is a literal % in a spec
+    assert "ifneq ($(M)$(KBUILD_EXTMOD),)" in spec          # in-tree builds are left alone
+
+
+def test_modules_gate_installs_the_kernel_the_kmods_require():
+    gate = (KERNEL / "modules-gate.sh").read_text()
+    assert "--setopt=tsflags=noscripts install" in gate and "-core-[0-9]" in gate
 
 
 def test_boot_test_enforces_module_signatures():

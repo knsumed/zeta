@@ -11,6 +11,8 @@ kver=$(rpm -qp --provides "$devel" | sed -n 's/^kernel-devel-uname-r = //p' | he
 echo "modules-gate: $kver"
 
 dnf -y -q install "$devel" dkms akmods kmodtool rpm-build >/dev/null
+# the kernel itself, which the built kmod packages require (its scriptlets need a running system)
+dnf -y -q --setopt=tsflags=noscripts install $(ls "$rpms"/*-core-[0-9]*.rpm "$rpms"/*-modules-[0-9]*.rpm) >/dev/null
 mkdir -p "/lib/modules/$kver"
 ln -sfn "/usr/src/kernels/$kver" "/lib/modules/$kver/build"
 
