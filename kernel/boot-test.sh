@@ -1,9 +1,14 @@
 #!/bin/bash
 # boot-test.sh RPMDIR RELEASEVER: boot the kernel RPMs of RPMDIR in a minimal Fedora, in QEMU.
 #
-# Exit 0 only if the system reaches multi-user.target with that kernel, loads a signed module
-# and prints "ZETA-BOOT-OK <uname -r> modprobe=ok" on the serial console within TIMEOUT
-# seconds (default 600). Uses KVM when /dev/kvm exists, else TCG (slow: raise TIMEOUT).
+# Exit 0 only if the system reaches multi-user.target with that kernel under
+# module.sig_enforce=1, loads a signed module, ZFS, and both NVIDIA flavours, and prints
+# "ZETA-BOOT-OK <uname -r> modprobe=ok zfs=ok nvidia=ok|nogpu nvidia-580xx=ok|nogpu" on the
+# serial console within TIMEOUT seconds (default 600). "nogpu": the module loaded (its signature
+# and symbols are good) but refused to bind with "No such device", as it does with no NVIDIA GPU.
+# nvidia-open is installed; the 580xx modules (which conflict with it) are only unpacked into
+# their own directory and loaded with insmod. Uses KVM when /dev/kvm exists, else TCG (slow:
+# raise TIMEOUT).
 # Runs as root in a Fedora container with dnf, dracut, e2fsprogs and qemu-system-x86.
 # BREAK=1 boots a truncated copy of the kernel image, to check that a kernel that does not boot
 # fails the test.
@@ -25,8 +30,22 @@ echo "boot-test: $kver"
 mkdir -p "$root"
 dnf=(dnf -y -q --installroot="$root" --use-host-config --releasever="$rel" --setopt=install_weak_deps=False --nogpgcheck)
 "${dnf[@]}" install @core >/dev/null
-"${dnf[@]}" --setopt=tsflags=noscripts install $(ls "$rpms"/*.rpm | grep -v -e devel -e debug) >/dev/null
+"${dnf[@]}" --setopt=tsflags=noscripts install $(ls "$rpms"/*.rpm | grep -v -e devel -e debug -e nvidia-580xx) >/dev/null
+legacy=$(ls "$rpms"/*-nvidia-580xx-[0-9]*.rpm | head -1)
+(cd "$root" && rpm2cpio "$legacy" | cpio -idm --quiet)
+# modprobe nvidia: the open one; the 580xx one is loaded by path
+mkdir -p "$root/etc/depmod.d"
+echo "search nvidia built-in" > "$root/etc/depmod.d/zeta-boot-test.conf"
 depmod -b "$root" "$kver"
+
+# load a module: ok, nogpu (loaded, but no device to bind: "No such device"), or fail
+cat > "$root/usr/local/bin/zeta-try-module" <<'EOF'
+#!/bin/sh
+out=$("$@" 2>&1) && { echo ok; exit; }
+echo "$out" > /dev/ttyS0
+case $out in *"No such device"*) echo nogpu;; *) echo fail;; esac
+EOF
+chmod 755 "$root/usr/local/bin/zeta-try-module"
 
 # the marker, printed once multi-user.target is reached, then power off
 cat > "$root/etc/systemd/system/zeta-boot-ok.service" <<EOF
@@ -35,7 +54,10 @@ Description=Report a successful boot to the boot test
 After=multi-user.target
 [Service]
 Type=oneshot
-ExecStart=/bin/sh -c 'm=fail; modprobe btrfs && m=ok; echo "ZETA-BOOT-OK \$(uname -r) modprobe=\$m" > /dev/ttyS0; systemctl poweroff'
+ExecStart=/bin/sh -c 'm=fail; modprobe btrfs && m=ok; z=fail; modprobe zfs && z=ok; \
+    n=\$(/usr/local/bin/zeta-try-module modprobe nvidia); \
+    l=\$(/usr/local/bin/zeta-try-module insmod /lib/modules/\$(uname -r)/nvidia-580xx/nvidia.ko*); \
+    echo "ZETA-BOOT-OK \$(uname -r) modprobe=\$m zfs=\$z nvidia=\$n nvidia-580xx=\$l" > /dev/ttyS0; systemctl poweroff'
 [Install]
 WantedBy=multi-user.target
 EOF
@@ -62,8 +84,9 @@ timeout "$timeout" qemu-system-x86_64 "${accel[@]}" -m 2G -smp 2 -nographic -no-
     -serial file:"$log" -monitor none -display none >/dev/null 2>&1 || true
 
 rm -rf "$work/disk.raw" "$root"
-if grep -q "ZETA-BOOT-OK $kver modprobe=ok" "$log"; then
-    echo "boot-test: OK, $kver booted and loaded a module"
+grep -a "ZETA-BOOT-OK" "$log" || true
+if grep -Eq "ZETA-BOOT-OK $kver modprobe=ok zfs=ok nvidia=(ok|nogpu) nvidia-580xx=(ok|nogpu)" "$log"; then
+    echo "boot-test: OK, $kver booted and loaded signed modules, ZFS and NVIDIA"
     exit 0
 fi
 echo "boot-test: FAILED, last console lines:" >&2

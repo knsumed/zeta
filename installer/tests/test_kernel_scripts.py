@@ -72,8 +72,8 @@ def test_spec_release_carries_the_zeta_build():
     assert spec_nevr(KERNEL / "kernel-zeta.spec") == expected
     r = sh("rpmspec", "-q", "--qf", "%{NAME}\n", "--define", "dist .fc45", str(KERNEL / "kernel-zeta.spec"))
     names = set(r.stdout.split())
-    assert {"kernel-zeta", "kernel-zeta-core", "kernel-zeta-modules", "kernel-zeta-devel"} <= names
-    assert not any("nvidia" in n for n in names)
+    assert {"kernel-zeta", "kernel-zeta-core", "kernel-zeta-modules", "kernel-zeta-devel",
+            "kernel-zeta-nvidia-open", "kernel-zeta-nvidia-580xx", "kernel-zeta-zfs"} <= names
 
 
 @need("rpmspec", "rpmdev-vercmp")
@@ -141,6 +141,67 @@ def test_boot_logo_is_a_224_colour_ppm_in_black_and_white():
 
 # --- publishing and the workflow ------------------------------------------------------
 
+def fake_rpm(tmp_path, rpms, name, provides=(), version="7.3.8", release="1.1.zeta.fc45"):
+    spec = tmp_path / f"{name}.spec"
+    spec.write_text(f"Name: {name}\nVersion: {version}\nRelease: {release}\nSummary: t\nLicense: GPL\n"
+                    + "".join(f"Provides: {p}\n" for p in provides)
+                    + "BuildArch: noarch\n%description\nt\n%files\n")
+    r = sh("rpmbuild", "-bb", "--define", f"_rpmdir {rpms}", "--define", f"_topdir {tmp_path}/top", str(spec))
+    assert r.returncode == 0, r.stderr
+
+
+MODULE_RPMS = {"kernel-zeta-nvidia-open": ["nvidia-kmod = 3:620.85.02"],
+               "kernel-zeta-nvidia-580xx": ["nvidia-kmod = 3:580.196.07", "nvidia-580xx-kmod = 3:580.196.07"],
+               "kernel-zeta-zfs": ["zfs-kmod = 2.4.5"]}
+
+
+@need("rpmbuild")
+def test_version_gate(tmp_path):
+    rpms = tmp_path / "rpms"
+    rpms.mkdir()
+    for name in ("kernel-zeta", "kernel-zeta-core"):
+        fake_rpm(tmp_path, rpms, name)
+    for name, provides in MODULE_RPMS.items():
+        fake_rpm(tmp_path, rpms, name, provides)
+    gate = lambda v: sh("bash", str(KERNEL / "version-gate.sh"), str(rpms), v)
+    r = gate("nvidia=620.85.02,nvidia-580xx=580.196.07,zfs=2.4.5")
+    assert r.returncode == 0, r.stdout + r.stderr
+    r = gate("nvidia=620.90.01,nvidia-580xx=580.196.07,zfs=2.4.5")
+    assert r.returncode == 1 and "nvidia" in r.stderr and "620.85.02" in r.stderr and "620.90.01" in r.stderr
+    r = gate("nvidia=620.85.02,nvidia-580xx=580.196.07,zfs=2.4.6")
+    assert r.returncode == 1 and "zfs" in r.stderr and "2.4.6" in r.stderr
+    r = gate("nvidia=620.85.02,nvidia-580xx=580.200.01,zfs=2.4.5")
+    assert r.returncode == 1 and "nvidia-580xx" in r.stderr
+    # a module the userspace side has no version for, or a version no module provides, holds it too
+    r = gate("nvidia=620.85.02,zfs=2.4.5")
+    assert r.returncode == 1 and "nvidia-580xx" in r.stderr
+    for f in rpms.rglob("kernel-zeta-zfs-*.rpm"):
+        f.unlink()
+    r = gate("nvidia=620.85.02,nvidia-580xx=580.196.07,zfs=2.4.5")
+    assert r.returncode == 1 and "zfs" in r.stderr
+    assert gate("").returncode == 2
+
+
+@need("createrepo_c", "rpmbuild")
+def test_publish_writes_versions_json(tmp_path):
+    import json
+    rpms = tmp_path / "rpms"
+    rpms.mkdir()
+    for name in ("kernel-zeta", "kernel-zeta-core"):
+        fake_rpm(tmp_path, rpms, name, release="1.3.zeta.fc45")
+    for name, provides in MODULE_RPMS.items():
+        fake_rpm(tmp_path, rpms, name, provides, release="1.3.zeta.fc45")
+    pages = tmp_path / "pages"
+    repo = pages / "repo/kernel/fedora-45-x86_64"
+    repo.mkdir(parents=True)
+    (repo / "versions.json").write_text(json.dumps({"zeta": {"kernel": "old"}, "other": {}}))
+    r = sh("bash", str(KERNEL / "publish.sh"), str(rpms), "45", "kernel-7.3.8-1.3.zeta", str(pages))
+    assert r.returncode == 0, r.stderr
+    assert (repo / "repodata/repomd.xml").exists()
+    assert json.loads((repo / "versions.json").read_text()) == {
+        "zeta": {"kernel": "7.3.8-1.3.zeta.fc45", "nvidia": "620.85.02", "nvidia-580xx": "580.196.07", "zfs": "2.4.5"}}
+
+
 @need("createrepo_c", "rpmbuild")
 def test_publish_only_writes_repo_metadata(tmp_path):
     rpms = tmp_path / "rpms"
@@ -185,8 +246,23 @@ def test_workflow_never_prints_secrets():
 def test_workflow_publish_needs_every_gate():
     jobs = workflow()["jobs"]
     needs = set(jobs["publish"]["needs"])
-    assert {"build", "verify", "modules", "boot"} <= needs
+    assert {"build", "verify", "boot"} <= needs
     assert set(jobs["verify"]["needs"]) >= {"build"} and set(jobs["boot"]["needs"]) >= {"build"}
+
+
+def test_kernel_workflow_gates_versions():
+    text = (REPO / ".github/workflows/kernel.yml").read_text()
+    assert "modules-gate" not in text and not (KERNEL / "modules-gate.sh").exists()
+    jobs = workflow()["jobs"]
+    decide = next(st["run"] for st in jobs["watch"]["steps"] if st.get("id") == "decide")
+    assert "kernel/userspace-versions.sh" in decide and "| tail -1" in decide
+    bump_line = next(line for line in decide.splitlines() if "kernel/bump.py" in line)
+    assert "--modules" in bump_line
+    runs = [st.get("run", "") for st in jobs["publish"]["steps"]]
+    gate = next(i for i, r in enumerate(runs) if "kernel/version-gate.sh" in r)
+    create = next(i for i, r in enumerate(runs) if "gh release create" in r)
+    assert gate < create                                     # a mismatch holds the whole publication
+    assert "kernel/userspace-versions.sh" in runs[gate] and "| tail -1" in runs[gate]
 
 
 def test_watch_lets_bump_decide_and_rebases_before_pushing():
@@ -203,12 +279,6 @@ def test_release_stays_a_draft_until_the_repository_is_published():
     pages = next(i for i, r in enumerate(runs) if "git push origin HEAD:gh-pages" in r)
     final = next(i for i, r in enumerate(runs) if "--draft=false" in r)
     assert "--draft" in runs[create] and create < pages < final
-
-
-def test_modules_gate_follows_the_current_zfs_release_package():
-    gate = (KERNEL / "modules-gate.sh").read_text()
-    assert "zfs-release-2-8" not in gate                          # renamed upstream: 404 once replaced
-    assert "openzfs-docs" in gate and "Fedora" in gate             # the name the OpenZFS docs give now
 
 
 def test_boot_test_installs_the_kernel_without_its_scriptlets():
@@ -229,20 +299,75 @@ def test_out_of_tree_modules_build_with_the_llvm_toolchain():
     assert "ifneq ($(M)$(KBUILD_EXTMOD),)" in spec          # in-tree builds are left alone
 
 
-def test_modules_gate_installs_the_kernel_the_kmods_require():
-    gate = (KERNEL / "modules-gate.sh").read_text()
-    assert "--setopt=tsflags=noscripts install" in gate and "-core-[0-9]" in gate
-
-
 def test_boot_test_enforces_module_signatures():
     assert "module.sig_enforce=1" in (KERNEL / "boot-test.sh").read_text()
 
 
-def test_modules_gate_adds_the_zfs_module_before_building():
-    assert 'dkms add -m zfs -v "$zver"' in (KERNEL / "modules-gate.sh").read_text()
+def test_boot_test_loads_zfs_and_nvidia():
+    boot = (KERNEL / "boot-test.sh").read_text()
+    assert "modprobe zfs" in boot and "modprobe nvidia" in boot
+    assert "No such device" in boot                        # no GPU in the VM: the module refuses to bind
+    for word in ("nvidia=", "nogpu", "zfs="):
+        assert word in boot
+    assert "ZETA-BOOT-OK" in boot
+    ok = next(line for line in boot.splitlines() if line.startswith("if grep") and "ZETA-BOOT-OK" in line)
+    assert "zfs=ok" in ok and "nvidia=(ok|nogpu)" in ok and "nvidia-580xx=(ok|nogpu)" in ok
+    assert sh("bash", "-n", str(KERNEL / "boot-test.sh")).returncode == 0
 
 
-def test_mok_keys_are_trusted_for_modules():
+def test_zeta_config_no_longer_mentions_mokmanager():
+    assert "MokManager" not in (KERNEL / "zeta.config").read_text()
+
+
+def test_spec_builds_signed_nvidia_and_zfs_subpackages():
+    spec = (KERNEL / "kernel-zeta.spec").read_text()
+    assert "_build_nv" not in spec
+    assert ("Source10:       https://github.com/NVIDIA/open-gpu-kernel-modules/archive/%{_nv_ver}/"
+            "open-gpu-kernel-modules-%{_nv_ver}.tar.gz") in spec
+    src11 = next(line for line in spec.splitlines() if line.startswith("Source11:"))
+    assert "xorg-x11-drv-nvidia-580xx-kmodsrc-%{_nv580_ver}" in src11
+    assert ("Source12:       https://github.com/openzfs/zfs/releases/download/zfs-%{_zfs_ver}/zfs-%{_zfs_ver}.tar.gz"
+            in spec)
+
+    def package(name):
+        start = spec.index(f"%package {name}\n")
+        return spec[start:spec.index("%description", start)]
+
+    open_, legacy, zfs = package("nvidia-open"), package("nvidia-580xx"), package("zfs")
+    assert "Provides:       nvidia-kmod = 3:%{_nv_ver}\n" in open_           # RPM Fusion's epoch is 3
+    assert "Provides:       nvidia-kmod = 3:%{_nv580_ver}\n" in legacy
+    assert "Provides:       nvidia-580xx-kmod = 3:%{_nv580_ver}\n" in legacy  # what xorg-x11-drv-nvidia-580xx requires
+    assert "Provides:       zfs-kmod = %{_zfs_ver}\n" in zfs
+    for p in (open_, legacy):
+        assert "Conflicts:      akmod-nvidia\n" in p
+    assert "Conflicts:      zfs-dkms\n" in zfs
+    for p in (open_, legacy, zfs):
+        assert "Requires:       %{name}-core = %{_rpmver}\n" in p              # %{version}-%{release}
+        assert "installonlypkg(kernel-module)" in p
+
+    # built with the kernel's LLVM toolchain, from the kernel's own build tree
+    build = spec[spec.index("%build\n"):spec.index("%install\n")]
+    assert build.count("%make_build %{_module_args}") == 2           # open and 580xx (%make_build has LLVM=1)
+    assert "KERNEL_LLVM=1" in build and "--with-linux=%{_builddir}/linux-%{_tag}" in build
+
+    # installed by kbuild's modules_install, which strips them and signs them with the kernel's
+    # build key (MODULE_SIG_ALL); nothing touches a module after that
+    install = spec[spec.index("%install\n"):spec.index("%package core")]
+    for d in ("nvidia", "nvidia-580xx", "zfs"):
+        line = next(l for l in install.splitlines() if f"INSTALL_MOD_DIR={d} " in l)
+        assert "modules_install" in line and "M=" in line and "INSTALL_MOD_STRIP=1" in line
+    kernel_modules = install.index("INSTALL_MOD_STRIP=1 DEPMOD=/doesnt/exist modules_install")
+    assert all(install.index(f"INSTALL_MOD_DIR={d} ") > kernel_modules for d in ("nvidia", "nvidia-580xx", "zfs"))
+    assert "zstd --rm" not in install and "sign-file" not in install
+    check = install.index('[ -n "$(modinfo -F signer "$ko")" ] || { echo "not signed: $ko" >&2; exit 1; }')
+    assert check > max(install.index(f"INSTALL_MOD_DIR={d} ") for d in ("nvidia", "nvidia-580xx", "zfs"))
+    assert "%{_kernel_dir}/{nvidia,nvidia-580xx,zfs}/*.ko*" in install
+    assert "%license %{_defaultlicensedir}/%{name}-nvidia-open/COPYING" in spec
+    assert "%license %{_defaultlicensedir}/%{name}-nvidia-580xx/LICENSE" in spec
+    assert "%license %{_defaultlicensedir}/%{name}-zfs/LICENSE" in spec
+
+
+def test_firmware_keys_are_trusted_for_modules():
     opts = (KERNEL / "zeta.config").read_text()
     checks = (KERNEL / "check-config.sh").read_text()
     for o in ("SECONDARY_TRUSTED_KEYRING", "INTEGRITY_PLATFORM_KEYRING", "INTEGRITY_MACHINE_KEYRING", "LOAD_UEFI_KEYS"):

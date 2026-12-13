@@ -1,8 +1,9 @@
 # kernel-zeta: the CachyOS kernel for Zeta, signed for Secure Boot.
 # Forked from kernel-cachyos-lto.spec of github.com/CachyOS/copr-linux-cachyos (GPL-3.0),
 # by the CachyOS team. Zeta's changes: the name and release, kernel/zeta.config, the scythe
-# boot logo, and vmlinuz signed with sbsign when rpmbuild is given --define "_sb_key FILE"
-# and --define "_sb_cert FILE". kernel/bump.py updates the version macros below.
+# boot logo, vmlinuz signed with sbsign when rpmbuild is given --define "_sb_key FILE"
+# and --define "_sb_cert FILE", and the NVIDIA (open, 580xx) and ZFS modules built and signed
+# with the kernel. kernel/bump.py updates the version macros below.
 
 # Fedora bits
 %define __spec_install_post %{__os_install_post}
@@ -21,8 +22,8 @@
 # CachyOS Linux Kernel Release from https://github.com/CachyOS/linux/releases
 %define _cachyos_release 1
 # Zeta rebuilds of the same CachyOS release: back to 1 on each new release
-%define _zeta_build 2
-%define _zeta_inputs cb4c55d114b98cad
+%define _zeta_build 3
+%define _zeta_inputs 72f3d1c59f488c30
 
 %define _rpmver %{version}-%{release}
 %define _kver %{_rpmver}.%{_arch}
@@ -41,11 +42,14 @@
 %define _nv_ver 620.85.02
 %define _nv580_ver 580.196.07
 %define _zfs_ver 2.4.5
+# RPM Fusion's release of xorg-x11-drv-nvidia-580xx-kmodsrc, whose tarball is the 580xx source:
+# its packaging only; set it back to RPM Fusion's current one when _nv580_ver changes
+%define _nv580_kmodsrc_rel 2.fc45
 
-# Builds nvidia-open kernel modules with
-# the kernel
+# The NVIDIA (open, 580xx) and ZFS modules, built with the kernel and signed with its build key
 %define _nv_pkg open-gpu-kernel-modules-%{_nv_ver}
-%define _build_nv 0
+%define _nv580_pkg nvidia-580xx-kmod-%{_nv580_ver}
+%define _zfs_pkg zfs-%{_zfs_ver}
 
 # Define the tickrate used by the kernel
 # Valid values: 100, 250, 300, 500, 600, 750 and 1000
@@ -109,12 +113,12 @@ BuildRequires:  clang
 BuildRequires:  lld
 BuildRequires:  llvm
 BuildRequires:  sbsigntools
-
-%if %{_build_nv}
+# NVIDIA's nv-kernel.o; the 580xx source comes in an RPM
 BuildRequires:  gcc-c++
-%endif
+BuildRequires:  cpio
+BuildRequires:  xz
 
-# Indexes 0-9 are reserved for the kernel. 10-19 will be reserved for NVIDIA
+# Indexes 0-9 are reserved for the kernel, 10-19 for NVIDIA and ZFS
 Source0:        https://github.com/CachyOS/linux/archive/refs/tags/%{_tag}.tar.gz
 Source1:        https://raw.githubusercontent.com/CachyOS/linux-cachyos/master/linux-cachyos/config
 # Zeta: scripts/config arguments, one option per line
@@ -129,9 +133,10 @@ Source4:        logo_zeta_clut224.ppm
 Source2:        https://raw.githubusercontent.com/Frogging-Family/linux-tkg/master/linux-tkg-config/%{_basekver}/minimal-modprobed.db
 %endif
 
-%if %{_build_nv}
-Source10:       https://github.com/NVIDIA/open-gpu-kernel-modules/archive/%{_nv_ver}/%{_nv_pkg}.tar.gz
-%endif
+# NVIDIA open; NVIDIA 580xx: RPM Fusion's kmodsrc package, an RPM holding the source tarball; ZFS
+Source10:       https://github.com/NVIDIA/open-gpu-kernel-modules/archive/%{_nv_ver}/open-gpu-kernel-modules-%{_nv_ver}.tar.gz
+Source11:       https://download1.rpmfusion.org/nonfree/fedora/updates/45/x86_64/x/xorg-x11-drv-nvidia-580xx-kmodsrc-%{_nv580_ver}-%{_nv580_kmodsrc_rel}.x86_64.rpm
+Source12:       https://github.com/openzfs/zfs/releases/download/zfs-%{_zfs_ver}/zfs-%{_zfs_ver}.tar.gz
 
 Patch0:         %{_patch_src}/sched/0001-bore-cachy.patch
 
@@ -141,15 +146,18 @@ Patch1:         %{_patch_src}/misc/dkms-clang.patch
 # Zeta: lock the kernel down under Secure Boot, as Fedora does
 Patch2:         patches/0001-lockdown-in-efi-secure-boot.patch
 
-%if %{_build_nv}
-Patch10:        %{_patch_src}/misc/nvidia/0001-Enable-atomic-kernel-modesetting-by-default.patch
-%endif
+# CachyOS's NVIDIA patches, as linux-cachyos applies them: 10-14 open, 15-19 580xx
+Patch10:        %{_patch_src}/misc/nvidia/0001-fix-dsc-correct-RC-parameter-tables-to-match-VESA-DS.patch
+Patch11:        %{_patch_src}/misc/nvidia/0002-fix-dp-add-Bigscreen-Beyond-VR-headset-to-WAR-databa.patch
+Patch15:        %{_patch_src}/misc/nvidia-580xx/0001-Enable-atomic-kernel-modesetting-by-default.patch
+Patch16:        %{_patch_src}/misc/nvidia-580xx/0002-fix-hw-cursor-kde.patch
+Patch17:        %{_patch_src}/misc/nvidia-580xx/0005-uvm-Guard-bottom-half-queue-flush-on-suspend.patch
 
 %description
     The meta package for %{name}.
 
 %prep
-%setup -q %{?SOURCE10:-b 10} -n linux-%{_tag}
+%setup -q -b 10 -b 12 -n linux-%{_tag}
 %autopatch -p1 -v -M 9
 
     cp %{SOURCE1} .config
@@ -205,21 +213,34 @@ Patch10:        %{_patch_src}/misc/nvidia/0001-Enable-atomic-kernel-modesetting-
 
     diff -u %{SOURCE1} .config || :
 
-%if %{_build_nv}
-cd %{_builddir}/%{_nv_pkg}/kernel-open
-%patch -P 10 -p1
-cd ..
-%autopatch -p1 -v -m 11 -M 19
-%endif
+# NVIDIA open
+cd %{_builddir}/%{_nv_pkg}
+%autopatch -p1 -v -m 10 -M 14
+# NVIDIA 580xx: the tarball inside RPM Fusion's kmodsrc package
+mkdir -p %{_builddir}/%{_nv580_pkg}
+cd %{_builddir}/%{_nv580_pkg}
+rpm2cpio %{SOURCE11} | cpio -idm --quiet
+tar -xJf usr/share/%{_nv580_pkg}/%{_nv580_pkg}-x86_64.tar.xz
+cd kernel
+%autopatch -p1 -v -m 15 -M 19
 
 %build
     %make_build EXTRAVERSION=-%{release}.%{_arch} all
     %make_build -C tools/bpf/bpftool vmlinux.h feature-clang-bpf-co-re=1
 
-    %if %{_build_nv}
-        cd %{_builddir}/%{_nv_pkg}
-        CFLAGS= CXXFLAGS= LDFLAGS= %make_build %{_module_args} IGNORE_CC_MISMATCH=yes modules
-    %endif
+    # the NVIDIA and ZFS modules, against this tree, with its LLVM toolchain (%%make_build has
+    # LLVM=1 LD=ld.lld, which overrides NVIDIA's LD ?= ld)
+    echo "Building the NVIDIA open modules..."
+    cd %{_builddir}/%{_nv_pkg}
+    CFLAGS= CXXFLAGS= LDFLAGS= %make_build %{_module_args} IGNORE_CC_MISMATCH=yes modules
+    echo "Building the NVIDIA 580xx modules..."
+    cd %{_builddir}/%{_nv580_pkg}/kernel
+    CFLAGS= CXXFLAGS= LDFLAGS= %make_build %{_module_args} IGNORE_CC_MISMATCH=yes modules
+    echo "Building the ZFS modules..."
+    cd %{_builddir}/%{_zfs_pkg}
+    CFLAGS= CXXFLAGS= LDFLAGS= ./configure --with-config=kernel KERNEL_LLVM=1 \
+        --with-linux=%{_builddir}/linux-%{_tag} --with-linux-obj=%{_builddir}/linux-%{_tag}
+    CFLAGS= CXXFLAGS= LDFLAGS= %make_build -C module
 
 %install
     echo "Installing the kernel image..."
@@ -234,6 +255,29 @@ cd ..
 
     echo "Installing kernel modules..."
     ZSTD_CLEVEL=19 %make_build INSTALL_MOD_PATH="%{buildroot}" INSTALL_MOD_STRIP=1 DEPMOD=/doesnt/exist modules_install
+
+    # kbuild installs the NVIDIA and ZFS modules as it does the kernel's: stripped, signed with the
+    # kernel's build key (MODULE_SIG_ALL), then compressed. Nothing touches them afterwards.
+    echo "Installing the NVIDIA and ZFS modules..."
+    ZSTD_CLEVEL=19 %make_build M=%{_builddir}/%{_nv_pkg}/kernel-open INSTALL_MOD_DIR=nvidia INSTALL_MOD_PATH="%{buildroot}" INSTALL_MOD_STRIP=1 DEPMOD=/doesnt/exist modules_install
+    ZSTD_CLEVEL=19 %make_build M=%{_builddir}/%{_nv580_pkg}/kernel INSTALL_MOD_DIR=nvidia-580xx INSTALL_MOD_PATH="%{buildroot}" INSTALL_MOD_STRIP=1 DEPMOD=/doesnt/exist modules_install
+    ZSTD_CLEVEL=19 %make_build M=%{_builddir}/%{_zfs_pkg}/module INSTALL_MOD_DIR=zfs INSTALL_MOD_PATH="%{buildroot}" INSTALL_MOD_STRIP=1 DEPMOD=/doesnt/exist modules_install
+    # kbuild does not stop when it cannot sign an external module: check that each one is signed
+    for ko in %{buildroot}%{_kernel_dir}/{nvidia,nvidia-580xx,zfs}/*.ko*; do
+        [ -n "$(modinfo -F signer "$ko")" ] || { echo "not signed: $ko" >&2; exit 1; }
+    done
+    install -Dt %{buildroot}%{_defaultlicensedir}/%{name}-nvidia-open -m644 %{_builddir}/%{_nv_pkg}/COPYING
+    # the kmodsrc tarball has no licence file for the modules themselves: say where it is
+    install -dm755 %{buildroot}%{_defaultlicensedir}/%{name}-nvidia-580xx
+    cat > %{buildroot}%{_defaultlicensedir}/%{name}-nvidia-580xx/LICENSE <<'NV580'
+The NVIDIA 580xx kernel modules are built from NVIDIA's source as RPM Fusion packages it
+(xorg-x11-drv-nvidia-580xx-kmodsrc). The source files carry their own licence notices (MIT,
+or dual MIT/GPL); nvidia.ko and nvidia-modeset.ko also link NVIDIA's binary objects, under the
+NVIDIA Software License shipped with xorg-x11-drv-nvidia-580xx
+(/usr/share/licenses/xorg-x11-drv-nvidia-580xx/LICENSE): redistributable, no modification
+permitted.
+NV580
+    install -Dt %{buildroot}%{_defaultlicensedir}/%{name}-zfs -m644 %{_builddir}/%{_zfs_pkg}/LICENSE %{_builddir}/%{_zfs_pkg}/NOTICE
 
     echo "Installing files for the development package..."
     install -Dt %{buildroot}%{_devel_dir} -m644 .config Makefile Module.symvers System.map tools/bpf/bpftool/vmlinux.h
@@ -354,14 +398,6 @@ ZETA_MK
     echo "Creating stub initramfs..."
     install -dm755 %{buildroot}/boot
     dd if=/dev/zero of=%{buildroot}/boot/initramfs-%{_kver}.img bs=1M count=90
-
-    %if %{_build_nv}
-        cd %{_builddir}/%{_nv_pkg}
-        echo "Installing NVIDIA open kernel modules..."
-        install -Dt %{buildroot}%{_kernel_dir}/nvidia -m644 kernel-open/*.ko
-        find %{buildroot}%{_kernel_dir}/nvidia -name '*.ko' -exec zstd --rm -19 {} +
-        install -Dt %{buildroot}/%{_defaultlicensedir}/%{name}-nvidia-open -m644 COPYING
-    %endif
 
 %package core
 Summary:        The kernel-zeta image (vmlinuz) and its scriptlets
@@ -514,24 +550,78 @@ Requires:       %{name}-devel = %{_rpmver}
 
 %files devel-matched
 
-%if %{_build_nv}
 %package nvidia-open
-Summary:        nvidia-open %{_nv_ver} kernel modules for %{name}
-Provides:       nvidia-kmod >= %{_nv_ver}
+Summary:        NVIDIA %{_nv_ver} open kernel modules (Turing and newer) for %{name}
+License:        MIT AND GPL-2.0-only
+Provides:       nvidia-kmod = 3:%{_nv_ver}
 Provides:       installonlypkg(kernel-module)
-Requires:       kernel-uname-r = %{_kver}
+Requires:       %{name}-core = %{_rpmver}
 Conflicts:      akmod-nvidia
-Recommends:     xorg-x11-drv-nvidia >= %{_nv_ver}
+Conflicts:      %{name}-nvidia-580xx = %{_rpmver}
+Recommends:     xorg-x11-drv-nvidia >= 3:%{_nv_ver}
 
 %description nvidia-open
-    This package provides nvidia-open %{_nv_ver} kernel modules for %{name}.
+    NVIDIA's open kernel modules %{_nv_ver} (Turing and newer GPUs), built with %{name} and
+    signed with its build key, for RPM Fusion's xorg-x11-drv-nvidia %{_nv_ver}.
 
 %post nvidia-open
     /sbin/depmod -a %{_kver}
 
+%postun nvidia-open
+    /sbin/depmod -a %{_kver} 2>/dev/null || :
+
 %files nvidia-open
     %license %{_defaultlicensedir}/%{name}-nvidia-open/COPYING
     %{_kernel_dir}/nvidia
-%endif
+
+%package nvidia-580xx
+Summary:        NVIDIA %{_nv580_ver} kernel modules (Maxwell, Pascal, Volta) for %{name}
+License:        Redistributable, no modification permitted
+Provides:       nvidia-kmod = 3:%{_nv580_ver}
+Provides:       nvidia-580xx-kmod = 3:%{_nv580_ver}
+Provides:       installonlypkg(kernel-module)
+Requires:       %{name}-core = %{_rpmver}
+Conflicts:      akmod-nvidia
+Conflicts:      akmod-nvidia-580xx
+Conflicts:      %{name}-nvidia-open = %{_rpmver}
+Recommends:     xorg-x11-drv-nvidia-580xx >= 3:%{_nv580_ver}
+
+%description nvidia-580xx
+    NVIDIA's 580xx kernel modules %{_nv580_ver} (Maxwell, Pascal and Volta GPUs), built with
+    %{name} and signed with its build key, for RPM Fusion's xorg-x11-drv-nvidia-580xx %{_nv580_ver}.
+
+%post nvidia-580xx
+    /sbin/depmod -a %{_kver}
+
+%postun nvidia-580xx
+    /sbin/depmod -a %{_kver} 2>/dev/null || :
+
+%files nvidia-580xx
+    %license %{_defaultlicensedir}/%{name}-nvidia-580xx/LICENSE
+    %{_kernel_dir}/nvidia-580xx
+
+%package zfs
+Summary:        OpenZFS %{_zfs_ver} kernel modules for %{name}
+License:        CDDL-1.0
+Provides:       zfs-kmod = %{_zfs_ver}
+Provides:       installonlypkg(kernel-module)
+Requires:       %{name}-core = %{_rpmver}
+Conflicts:      zfs-dkms
+Recommends:     zfs = %{_zfs_ver}
+
+%description zfs
+    The OpenZFS %{_zfs_ver} kernel modules, built with %{name} and signed with its build key,
+    for the OpenZFS repository's zfs %{_zfs_ver}.
+
+%post zfs
+    /sbin/depmod -a %{_kver}
+
+%postun zfs
+    /sbin/depmod -a %{_kver} 2>/dev/null || :
+
+%files zfs
+    %license %{_defaultlicensedir}/%{name}-zfs/LICENSE
+    %license %{_defaultlicensedir}/%{name}-zfs/NOTICE
+    %{_kernel_dir}/zfs
 
 %files

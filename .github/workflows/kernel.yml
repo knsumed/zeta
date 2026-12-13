@@ -36,9 +36,15 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          # the NVIDIA and ZFS versions RPM Fusion and OpenZFS ship for the newest Fedora release:
+          # the modules are built at those versions
+          newest=$(sort -n kernel/releases | tail -1)
+          modules=$(docker run --rm -v "$PWD:/w:ro" -w /w registry.fedoraproject.org/fedora:$newest \
+            bash kernel/userspace-versions.sh "$newest" | tail -1)
+          echo "userspace: $modules"
           # bump.py compares a hash of the kernel inputs with the one recorded in the spec, so a
           # change is caught whatever the event and however many commits it spans
-          result=$(python3 kernel/bump.py kernel/kernel-zeta.spec --tags-from-git)
+          result=$(python3 kernel/bump.py kernel/kernel-zeta.spec --tags-from-git --modules "$modules")
           echo "$result"
           if [ "${result%% *}" = changed ]; then
             git config user.name "github-actions[bot]"
@@ -139,23 +145,6 @@ jobs:
             sbverify --cert sb.crt x/lib/modules/*/vmlinuz
             bash kernel/check-config.sh x/lib/modules/*/config'
 
-  modules:
-    needs: [watch, build]
-    runs-on: ubuntu-latest
-    strategy:
-      matrix:
-        rel: ${{ fromJSON(needs.watch.outputs.releases) }}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: main
-      - uses: actions/download-artifact@v4
-        with:
-          name: rpms-${{ matrix.rel }}
-          path: rpms
-      - name: ZFS and NVIDIA build against it
-        run: docker run --rm -v "$PWD:/w" -w /w registry.fedoraproject.org/fedora:${{ matrix.rel }} bash kernel/modules-gate.sh rpms ${{ matrix.rel }}
-
   boot:
     needs: [watch, build]
     runs-on: ubuntu-latest
@@ -177,11 +166,11 @@ jobs:
       - name: Boot it in QEMU
         run: |
           docker run --rm --device /dev/kvm -v "$PWD:/w" -w /w registry.fedoraproject.org/fedora:${{ matrix.rel }} bash -c '
-            dnf -y -q install dracut e2fsprogs qemu-system-x86-core kmod >/dev/null
+            dnf -y -q install dracut e2fsprogs qemu-system-x86-core kmod cpio >/dev/null
             bash kernel/boot-test.sh rpms ${{ matrix.rel }}'
 
   publish:
-    needs: [watch, build, verify, modules, boot]
+    needs: [watch, build, verify, boot]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -196,6 +185,18 @@ jobs:
         with:
           pattern: rpms-*
           path: rpms
+      - name: Version gate
+        # the NVIDIA and ZFS modules must match the userspace packages users install today; a
+        # mismatch holds the publication, retried on the next run (bump.py follows the new version)
+        run: |
+          for d in rpms/rpms-*; do
+            rel=${d#rpms/rpms-}
+            docker run --rm -v "$PWD:/w:ro" -w /w registry.fedoraproject.org/fedora:$rel bash -c "
+              set -euo pipefail
+              versions=\$(bash kernel/userspace-versions.sh $rel | tail -1)
+              echo \"userspace fc$rel: \$versions\"
+              bash kernel/version-gate.sh $d \"\$versions\""
+          done
       - name: Draft GitHub Release with the RPMs
         run: |
           # a draft left by a run that failed halfway is replaced
@@ -211,7 +212,7 @@ jobs:
           for d in rpms/rpms-*; do
             rel=${d#rpms/rpms-}
             docker run --rm -v "$PWD:/w" -w /w registry.fedoraproject.org/fedora:$rel bash -c \
-              "dnf -y -q install createrepo_c >/dev/null && bash kernel/publish.sh $d $rel $TAG pages"
+              "dnf -y -q install createrepo_c python3 >/dev/null && bash kernel/publish.sh $d $rel $TAG pages"
           done
           sudo chown -R "$(id -u)" pages
           cd pages
