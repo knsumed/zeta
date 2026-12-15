@@ -18,11 +18,11 @@
 
 # Linux Kernel Versions
 %define _basekver 7.3
-%define _stablekver 8
+%define _stablekver 9
 # CachyOS Linux Kernel Release from https://github.com/CachyOS/linux/releases
 %define _cachyos_release 1
 # Zeta rebuilds of the same CachyOS release: back to 1 on each new release
-%define _zeta_build 4
+%define _zeta_build 1
 %define _zeta_inputs d3d9359774d658cf
 
 %define _rpmver %{version}-%{release}
