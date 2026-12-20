@@ -1,6 +1,6 @@
 {
   "zeta": {
-    "kernel": "7.3.9-1.1.zeta.fc45",
+    "kernel": "7.3.10-1.1.zeta.fc45",
     "nvidia": "620.85.02",
     "nvidia-580xx": "580.196.07",
     "zfs": "2.4.5"
