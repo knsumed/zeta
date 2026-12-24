@@ -20,7 +20,7 @@
 %define _basekver 7.4
 %define _stablekver 0
 # CachyOS Linux Kernel Release from https://github.com/CachyOS/linux/releases
-%define _cachyos_release 2
+%define _cachyos_release 3
 # Zeta rebuilds of the same CachyOS release: back to 1 on each new release
 %define _zeta_build 1
 %define _zeta_inputs d3d9359774d658cf
