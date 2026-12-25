@@ -22,8 +22,8 @@
 # CachyOS Linux Kernel Release from https://github.com/CachyOS/linux/releases
 %define _cachyos_release 3
 # Zeta rebuilds of the same CachyOS release: back to 1 on each new release
-%define _zeta_build 1
-%define _zeta_inputs d3d9359774d658cf
+%define _zeta_build 2
+%define _zeta_inputs ac1257e7bf9c2c4f
 
 %define _rpmver %{version}-%{release}
 %define _kver %{_rpmver}.%{_arch}
@@ -44,7 +44,7 @@
 %define _zfs_ver 2.4.5
 # Where RPM Fusion keeps xorg-x11-drv-nvidia-580xx-kmodsrc (the 580xx source) today, under
 # download1.rpmfusion.org/nonfree/fedora/: tree, Fedora release and RPM release included
-%define _nv580_kmodsrc updates/45/x86_64/x/xorg-x11-drv-nvidia-580xx-kmodsrc-580.196.07-2.fc45.x86_64.rpm
+%define _nv580_kmodsrc updates/45/x86_64/x/xorg-x11-drv-nvidia-580xx-kmodsrc-580.196.07-4.fc45.x86_64.rpm
 
 # The NVIDIA (open, 580xx) and ZFS modules, built with the kernel and signed with its build key
 %define _nv_pkg open-gpu-kernel-modules-%{_nv_ver}
